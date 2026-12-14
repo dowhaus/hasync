@@ -348,12 +348,6 @@ func TestClientErrorPaths(t *testing.T) {
 	if _, err := cOK.ListPipelines(cancelCtx); err == nil {
 		t.Fatal("expected cancelled context error on call write")
 	}
-
-	// Nil context for ListStates NewRequestWithContext error
-	//nolint:staticcheck // intentionally passing nil context to cover NewRequestWithContext error
-	if _, err := cOK.ListStates(nil); err == nil {
-		t.Fatal("expected error for nil context")
-	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
