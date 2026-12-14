@@ -1,0 +1,500 @@
+// Package syncer plans and applies Home Assistant settings from Config.
+package syncer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/dowhaus/apprun"
+	"github.com/dowhaus/hasync/internal/config"
+	"github.com/dowhaus/hasync/internal/ha"
+	"github.com/dowhaus/sets"
+)
+
+// Syncer plans and applies Home Assistant configuration changes.
+type Syncer struct {
+	client  ha.Client
+	cfg     *config.Config
+	update  bool
+	diff    bool
+	prune   bool
+	strict  bool
+	out     io.Writer
+	summary *apprun.Summary
+}
+
+// Option configures New.
+type Option func(*Syncer)
+
+// WithUpdate enables write mode (dry-run by default).
+func WithUpdate(update bool) Option { return func(s *Syncer) { s.update = update } }
+
+// WithDiff enables verbose diff output.
+func WithDiff(diff bool) Option { return func(s *Syncer) { s.diff = diff } }
+
+// WithPrune enables opt-in removal of dead restored: true entities.
+func WithPrune(prune bool) Option { return func(s *Syncer) { s.prune = prune } }
+
+// WithStrict fails the run if any configured entity is missing from HA.
+func WithStrict(strict bool) Option { return func(s *Syncer) { s.strict = strict } }
+
+// WithOutput overrides the output writer for diff lines.
+func WithOutput(w io.Writer) Option {
+	return func(s *Syncer) {
+		if w != nil {
+			s.out = w
+		}
+	}
+}
+
+// WithSummary attaches an apprun.Summary for counters and run lines.
+func WithSummary(sum *apprun.Summary) Option {
+	return func(s *Syncer) { s.summary = sum }
+}
+
+// New constructs a Syncer for client and cfg.
+func New(client ha.Client, cfg *config.Config, opts ...Option) (*Syncer, error) {
+	if client == nil {
+		return nil, errors.New("home assistant client is required")
+	}
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
+	s := &Syncer{
+		client: client,
+		cfg:    cfg,
+		out:    io.Discard,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+// Run reconciles Assist pipelines, conversation exposures, entity aliases,
+// and (when prune is enabled) dead restored entities.
+func (s *Syncer) Run(ctx context.Context) error {
+	if s.cfg.Assist != nil {
+		if err := s.reconcileAssist(ctx); err != nil {
+			return err
+		}
+	}
+
+	needsEntities := (s.cfg.Expose != nil && len(s.cfg.Expose.Entities) > 0) ||
+		len(s.cfg.Aliases) > 0 ||
+		(s.prune && s.cfg.Cleanup != nil && s.cfg.Cleanup.Restored != nil)
+	if !needsEntities {
+		return nil
+	}
+
+	entities, err := s.client.ListEntities(ctx)
+	if err != nil {
+		return fmt.Errorf("listing entity registry: %w", err)
+	}
+	byID := make(map[string]ha.EntityEntry, len(entities))
+	for _, e := range entities {
+		byID[e.EntityID] = e
+	}
+
+	if s.cfg.Expose != nil && len(s.cfg.Expose.Entities) > 0 {
+		if err := s.reconcileExpose(ctx, byID); err != nil {
+			return err
+		}
+	}
+	if len(s.cfg.Aliases) > 0 {
+		if err := s.reconcileAliases(ctx, byID); err != nil {
+			return err
+		}
+	}
+	if s.prune && s.cfg.Cleanup != nil && s.cfg.Cleanup.Restored != nil {
+		if err := s.reconcileCleanup(ctx, byID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) reconcileAssist(ctx context.Context) error {
+	list, err := s.client.ListPipelines(ctx)
+	if err != nil {
+		return fmt.Errorf("listing assist pipelines: %w", err)
+	}
+
+	byName := make(map[string]ha.Pipeline, len(list.Pipelines))
+	byID := make(map[string]ha.Pipeline, len(list.Pipelines))
+	for _, p := range list.Pipelines {
+		byName[p.Name] = p
+		byID[p.ID] = p
+	}
+
+	for _, want := range s.cfg.Assist.Pipelines {
+		input := toPipelineInput(want)
+		live, exists := byName[want.Name]
+		if !exists {
+			s.incCounter("drift", 1)
+			s.printf("+ pipeline %q (language=%s, conversation_engine=%s)\n", want.Name, input.Language, input.ConversationEngine)
+			if s.update {
+				created, err := s.client.CreatePipeline(ctx, input)
+				if err != nil {
+					return fmt.Errorf("creating pipeline %q: %w", want.Name, err)
+				}
+				byName[created.Name] = *created
+				byID[created.ID] = *created
+				s.incCounter("created", 1)
+				slog.Info("created assist pipeline", "name", want.Name, "id", created.ID)
+			} else {
+				slog.Info("would create assist pipeline", "name", want.Name)
+			}
+			continue
+		}
+
+		diffs := diffPipeline(live, input)
+		if len(diffs) == 0 {
+			slog.Debug("assist pipeline in sync", "name", want.Name, "id", live.ID)
+			continue
+		}
+		s.incCounter("drift", 1)
+		s.printf("~ pipeline %q (%s):\n", want.Name, live.ID)
+		for _, d := range diffs {
+			s.printf("    %s\n", d)
+		}
+		if s.update {
+			updated, err := s.client.UpdatePipeline(ctx, live.ID, input)
+			if err != nil {
+				return fmt.Errorf("updating pipeline %q: %w", want.Name, err)
+			}
+			byName[updated.Name] = *updated
+			byID[updated.ID] = *updated
+			s.incCounter("updated", 1)
+			slog.Info("updated assist pipeline", "name", want.Name, "id", live.ID, "changes", len(diffs))
+		} else {
+			slog.Info("would update assist pipeline", "name", want.Name, "id", live.ID, "changes", len(diffs))
+		}
+	}
+
+	if pref := s.cfg.Assist.PreferredPipeline; pref != "" {
+		return s.reconcilePreferredPipeline(ctx, list.PreferredPipeline, pref, byName, byID)
+	}
+	return nil
+}
+
+func (s *Syncer) reconcilePreferredPipeline(ctx context.Context, currentID, want string, byName, byID map[string]ha.Pipeline) error {
+	var targetID string
+	if p, ok := byName[want]; ok {
+		targetID = p.ID
+	} else if p, ok := byID[want]; ok {
+		targetID = p.ID
+	}
+
+	if targetID == "" {
+		// In dry-run, the preferred pipeline might be one we would create.
+		for _, p := range s.cfg.Assist.Pipelines {
+			if p.Name == want && !s.update {
+				s.incCounter("drift", 1)
+				s.printf("~ preferred_pipeline: %q -> %q (pending creation)\n", currentID, want)
+				slog.Info("would set preferred assist pipeline", "name", want)
+				return nil
+			}
+		}
+		return fmt.Errorf("preferred_pipeline %q not found in live or configured pipelines", want)
+	}
+
+	if currentID == targetID {
+		slog.Debug("preferred assist pipeline in sync", "id", targetID)
+		return nil
+	}
+
+	currentLabel := currentID
+	if p, ok := byID[currentID]; ok {
+		currentLabel = p.Name
+	}
+	s.incCounter("drift", 1)
+	s.printf("~ preferred_pipeline: %q -> %q\n", currentLabel, want)
+	if s.update {
+		if err := s.client.SetPreferredPipeline(ctx, targetID); err != nil {
+			return fmt.Errorf("setting preferred pipeline %q: %w", want, err)
+		}
+		s.incCounter("updated", 1)
+		slog.Info("set preferred assist pipeline", "name", want, "id", targetID)
+	} else {
+		slog.Info("would set preferred assist pipeline", "name", want, "id", targetID)
+	}
+	return nil
+}
+
+func (s *Syncer) reconcileExpose(ctx context.Context, byID map[string]ha.EntityEntry) error {
+	entityIDs := make([]string, 0, len(s.cfg.Expose.Entities))
+	for id := range s.cfg.Expose.Entities {
+		entityIDs = append(entityIDs, id)
+	}
+	slices.Sort(entityIDs)
+
+	var toExpose, toUnexpose []string
+	for _, id := range entityIDs {
+		want := s.cfg.Expose.Entities[id]
+		entry, ok := byID[id]
+		if !ok {
+			if err := s.missingEntity(id, "expose"); err != nil {
+				return err
+			}
+			continue
+		}
+		curStr := "<unset>"
+		inSync := false
+		if entry.Options != nil && entry.Options.Conversation != nil && entry.Options.Conversation.ShouldExpose != nil {
+			cur := *entry.Options.Conversation.ShouldExpose
+			curStr = strconv.FormatBool(cur)
+			inSync = cur == want
+		}
+		if inSync {
+			slog.Debug("entity exposure in sync", "entity_id", id, "should_expose", want)
+			continue
+		}
+		s.incCounter("drift", 1)
+		s.printf("~ expose %s: %s -> %t\n", id, curStr, want)
+		if want {
+			toExpose = append(toExpose, id)
+		} else {
+			toUnexpose = append(toUnexpose, id)
+		}
+	}
+
+	if err := s.applyExposeBatch(ctx, toExpose, true); err != nil {
+		return err
+	}
+	return s.applyExposeBatch(ctx, toUnexpose, false)
+}
+
+func (s *Syncer) applyExposeBatch(ctx context.Context, entityIDs []string, shouldExpose bool) error {
+	if len(entityIDs) == 0 {
+		return nil
+	}
+	if !s.update {
+		slog.Info("would update entity exposures", "should_expose", shouldExpose, "count", len(entityIDs))
+		return nil
+	}
+	if err := s.client.ExposeEntities(ctx, s.cfg.Expose.Assistants, entityIDs, shouldExpose); err != nil {
+		return fmt.Errorf("exposing entities (should_expose=%t): %w", shouldExpose, err)
+	}
+	s.incCounter("updated", len(entityIDs))
+	slog.Info("updated entity exposures", "should_expose", shouldExpose, "count", len(entityIDs))
+	return nil
+}
+
+func (s *Syncer) reconcileAliases(ctx context.Context, byID map[string]ha.EntityEntry) error {
+	entityIDs := make([]string, 0, len(s.cfg.Aliases))
+	for id := range s.cfg.Aliases {
+		entityIDs = append(entityIDs, id)
+	}
+	slices.Sort(entityIDs)
+
+	for _, id := range entityIDs {
+		entry, ok := byID[id]
+		if !ok {
+			if err := s.missingEntity(id, "aliases"); err != nil {
+				return err
+			}
+			continue
+		}
+		cur := normalizeAliases(entry.Aliases)
+		want := normalizeAliases(s.cfg.Aliases[id])
+		if slices.Equal(cur, want) {
+			slog.Debug("entity aliases in sync", "entity_id", id, "aliases", want)
+			continue
+		}
+		s.incCounter("drift", 1)
+		s.printf("~ aliases %s: %v -> %v\n", id, cur, want)
+		if s.update {
+			if err := s.client.UpdateEntityAliases(ctx, id, want); err != nil {
+				return fmt.Errorf("updating aliases for %s: %w", id, err)
+			}
+			s.incCounter("updated", 1)
+			slog.Info("updated entity aliases", "entity_id", id, "aliases", want)
+		} else {
+			slog.Info("would update entity aliases", "entity_id", id, "aliases", want)
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) reconcileCleanup(ctx context.Context, byID map[string]ha.EntityEntry) error {
+	states, err := s.client.ListStates(ctx)
+	if err != nil {
+		return fmt.Errorf("listing states for cleanup: %w", err)
+	}
+
+	platforms := sets.New[string]()
+	for _, p := range s.cfg.Cleanup.Restored.Platforms {
+		platforms.Add(p)
+	}
+	patterns := s.cfg.Cleanup.Restored.Patterns
+
+	var targets []ha.EntityEntry
+	for _, st := range states {
+		if !st.Attributes.Restored {
+			continue
+		}
+		entry, ok := byID[st.EntityID]
+		if !ok {
+			continue
+		}
+		if matchesCleanup(entry, platforms, patterns) {
+			targets = append(targets, entry)
+		}
+	}
+	slices.SortFunc(targets, func(a, b ha.EntityEntry) int {
+		return strings.Compare(a.EntityID, b.EntityID)
+	})
+
+	for _, entry := range targets {
+		s.incCounter("drift", 1)
+		s.printf("- remove restored entity %s (platform=%s)\n", entry.EntityID, entry.Platform)
+		if s.update {
+			if err := s.client.RemoveEntity(ctx, entry.EntityID); err != nil {
+				return fmt.Errorf("removing restored entity %s: %w", entry.EntityID, err)
+			}
+			s.incCounter("deleted", 1)
+			slog.Info("removed restored entity", "entity_id", entry.EntityID, "platform", entry.Platform)
+		} else {
+			slog.Info("would remove restored entity", "entity_id", entry.EntityID, "platform", entry.Platform)
+		}
+	}
+	return nil
+}
+
+func matchesCleanup(entry ha.EntityEntry, platforms sets.Set[string], patterns []string) bool {
+	if platforms.Contains(entry.Platform) {
+		return true
+	}
+	for _, pat := range patterns {
+		matched, err := path.Match(pat, entry.EntityID)
+		if err == nil && matched {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Syncer) missingEntity(entityID, section string) error {
+	if s.strict {
+		return fmt.Errorf("%s: entity %q not found in entity registry", section, entityID)
+	}
+	slog.Warn("entity not found in registry; skipping", "section", section, "entity_id", entityID)
+	s.incCounter("warnings", 1)
+	if s.summary != nil {
+		s.summary.AddLinef("warning: %s entity %s not found", section, entityID)
+	}
+	return nil
+}
+
+func (s *Syncer) printf(format string, args ...any) {
+	if _, err := fmt.Fprintf(s.out, format, args...); err != nil {
+		slog.Debug("writing diff output", "err", err)
+	}
+}
+
+func (s *Syncer) incCounter(name string, delta int) {
+	if s.summary != nil {
+		s.summary.AddCounter(name, int64(delta))
+	}
+}
+
+func toPipelineInput(p config.PipelineConfig) ha.PipelineInput {
+	convLang := p.ConversationLanguage
+	if convLang == "" {
+		convLang = p.Language
+	}
+	preferLocal := false
+	if p.PreferLocalIntents != nil {
+		preferLocal = *p.PreferLocalIntents
+	}
+	return ha.PipelineInput{
+		Name:                 p.Name,
+		Language:             p.Language,
+		ConversationEngine:   p.ConversationEngine,
+		ConversationLanguage: convLang,
+		STTEngine:            p.STTEngine,
+		STTLanguage:          p.STTLanguage,
+		TTSEngine:            p.TTSEngine,
+		TTSLanguage:          p.TTSLanguage,
+		TTSVoice:             p.TTSVoice,
+		WakeWordEntity:       p.WakeWordEntity,
+		WakeWordID:           p.WakeWordID,
+		PreferLocalIntents:   preferLocal,
+	}
+}
+
+func diffPipeline(live ha.Pipeline, want ha.PipelineInput) []string {
+	var diffs []string
+	if live.Language != want.Language {
+		diffs = append(diffs, fmt.Sprintf("language: %q -> %q", live.Language, want.Language))
+	}
+	if live.ConversationEngine != want.ConversationEngine {
+		diffs = append(diffs, fmt.Sprintf("conversation_engine: %q -> %q", live.ConversationEngine, want.ConversationEngine))
+	}
+	if live.ConversationLanguage != want.ConversationLanguage {
+		diffs = append(diffs, fmt.Sprintf("conversation_language: %q -> %q", live.ConversationLanguage, want.ConversationLanguage))
+	}
+	diffs = appendPtrDiff(diffs, "stt_engine", live.STTEngine, want.STTEngine)
+	diffs = appendPtrDiff(diffs, "stt_language", live.STTLanguage, want.STTLanguage)
+	diffs = appendPtrDiff(diffs, "tts_engine", live.TTSEngine, want.TTSEngine)
+	diffs = appendPtrDiff(diffs, "tts_language", live.TTSLanguage, want.TTSLanguage)
+	diffs = appendPtrDiff(diffs, "tts_voice", live.TTSVoice, want.TTSVoice)
+	diffs = appendPtrDiff(diffs, "wake_word_entity", live.WakeWordEntity, want.WakeWordEntity)
+	diffs = appendPtrDiff(diffs, "wake_word_id", live.WakeWordID, want.WakeWordID)
+	if live.PreferLocalIntents != want.PreferLocalIntents {
+		diffs = append(diffs, fmt.Sprintf("prefer_local_intents: %t -> %t", live.PreferLocalIntents, want.PreferLocalIntents))
+	}
+	return diffs
+}
+
+func appendPtrDiff(diffs []string, field string, live, want *string) []string {
+	if ptrEqual(live, want) {
+		return diffs
+	}
+	return append(diffs, fmt.Sprintf("%s: %s -> %s", field, formatPtr(live), formatPtr(want)))
+}
+
+func ptrEqual(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func formatPtr(p *string) string {
+	if p == nil {
+		return "<null>"
+	}
+	return fmt.Sprintf("%q", *p)
+}
+
+func normalizeAliases(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := sets.New[string]()
+	out := make([]string, 0, len(in))
+	for _, a := range in {
+		a = strings.TrimSpace(a)
+		if a == "" || seen.Contains(a) {
+			continue
+		}
+		seen.Add(a)
+		out = append(out, a)
+	}
+	slices.Sort(out)
+	return out
+}

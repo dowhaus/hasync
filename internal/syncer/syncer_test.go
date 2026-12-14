@@ -1,0 +1,449 @@
+package syncer_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/dowhaus/apprun"
+	"github.com/dowhaus/hasync/internal/config"
+	"github.com/dowhaus/hasync/internal/ha"
+	"github.com/dowhaus/hasync/internal/syncer"
+)
+
+type fakeClient struct {
+	pipelines     *ha.PipelineList
+	entities      []ha.EntityEntry
+	states        []ha.EntityState
+	listPipeErr   error
+	createPipeErr error
+	updatePipeErr error
+	setPrefErr    error
+	listEntErr    error
+	exposeErr     error
+	aliasErr      error
+	removeErr     error
+	listStateErr  error
+
+	created   []ha.PipelineInput
+	updated   []string
+	preferred string
+	exposed   []string
+	unexposed []string
+	aliases   map[string][]string
+	removed   []string
+}
+
+func (f *fakeClient) ListPipelines(context.Context) (*ha.PipelineList, error) {
+	if f.listPipeErr != nil {
+		return nil, f.listPipeErr
+	}
+	return f.pipelines, nil
+}
+
+func (f *fakeClient) CreatePipeline(_ context.Context, p ha.PipelineInput) (*ha.Pipeline, error) {
+	if f.createPipeErr != nil {
+		return nil, f.createPipeErr
+	}
+	f.created = append(f.created, p)
+	return &ha.Pipeline{
+		ID:                   "id-" + p.Name,
+		Name:                 p.Name,
+		Language:             p.Language,
+		ConversationEngine:   p.ConversationEngine,
+		ConversationLanguage: p.ConversationLanguage,
+		PreferLocalIntents:   p.PreferLocalIntents,
+	}, nil
+}
+
+func (f *fakeClient) UpdatePipeline(_ context.Context, id string, p ha.PipelineInput) (*ha.Pipeline, error) {
+	if f.updatePipeErr != nil {
+		return nil, f.updatePipeErr
+	}
+	f.updated = append(f.updated, id)
+	return &ha.Pipeline{
+		ID:                   id,
+		Name:                 p.Name,
+		Language:             p.Language,
+		ConversationEngine:   p.ConversationEngine,
+		ConversationLanguage: p.ConversationLanguage,
+		PreferLocalIntents:   p.PreferLocalIntents,
+	}, nil
+}
+
+func (f *fakeClient) SetPreferredPipeline(_ context.Context, id string) error {
+	if f.setPrefErr != nil {
+		return f.setPrefErr
+	}
+	f.preferred = id
+	return nil
+}
+
+func (f *fakeClient) ListEntities(context.Context) ([]ha.EntityEntry, error) {
+	if f.listEntErr != nil {
+		return nil, f.listEntErr
+	}
+	return f.entities, nil
+}
+
+func (f *fakeClient) ExposeEntities(_ context.Context, _ []string, entityIDs []string, shouldExpose bool) error {
+	if f.exposeErr != nil {
+		return f.exposeErr
+	}
+	if shouldExpose {
+		f.exposed = append(f.exposed, entityIDs...)
+	} else {
+		f.unexposed = append(f.unexposed, entityIDs...)
+	}
+	return nil
+}
+
+func (f *fakeClient) UpdateEntityAliases(_ context.Context, entityID string, aliases []string) error {
+	if f.aliasErr != nil {
+		return f.aliasErr
+	}
+	if f.aliases == nil {
+		f.aliases = make(map[string][]string)
+	}
+	f.aliases[entityID] = aliases
+	return nil
+}
+
+func (f *fakeClient) RemoveEntity(_ context.Context, entityID string) error {
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	f.removed = append(f.removed, entityID)
+	return nil
+}
+
+func (f *fakeClient) ListStates(context.Context) ([]ha.EntityState, error) {
+	if f.listStateErr != nil {
+		return nil, f.listStateErr
+	}
+	return f.states, nil
+}
+
+func (f *fakeClient) Close() error { return nil }
+
+func runSummary(t *testing.T) *apprun.Summary {
+	t.Helper()
+	var sum *apprun.Summary
+	app := apprun.NewCLI(func(c *apprun.Cmd) func() error {
+		sum = c.AddSummary("hasync")
+		return func() error { return nil }
+	}, "hasync", "")
+	if err := app.RunArgs(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestNewValidation(t *testing.T) {
+	t.Parallel()
+
+	if _, err := syncer.New(nil, &config.Config{}); err == nil {
+		t.Fatal("expected error for nil client")
+	}
+	if _, err := syncer.New(&fakeClient{}, nil); err == nil {
+		t.Fatal("expected error for nil config")
+	}
+}
+
+func TestDryRunAndApply(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		Assist: &config.AssistConfig{
+			PreferredPipeline: "Jarvis",
+			Pipelines: []config.PipelineConfig{
+				{
+					Name:               "Existing",
+					Language:           "en",
+					ConversationEngine: "conversation.home_assistant",
+					STTEngine:          new("stt.speech_to_phrase"),
+					PreferLocalIntents: new(true),
+				},
+				{
+					Name:               "InSync",
+					Language:           "en",
+					ConversationEngine: "conversation.home_assistant",
+				},
+				{
+					Name:               "Jarvis",
+					Language:           "en",
+					ConversationEngine: "conversation.jarvis",
+				},
+			},
+		},
+		Expose: &config.ExposeConfig{
+			Assistants: []string{"conversation"},
+			Entities: map[string]bool{
+				"light.kitchen":  true,
+				"sensor.sun":     false,
+				"switch.in_sync": true,
+				"light.missing":  true,
+			},
+		},
+		Aliases: map[string][]string{
+			"light.kitchen":  {"Kitchen", "Main Light", "Kitchen", ""},
+			"switch.in_sync": {"Sync Switch"},
+			"light.missing":  {"Nope"},
+		},
+		Cleanup: &config.CleanupConfig{
+			Restored: &config.RestoredCleanupConfig{
+				Platforms: []string{"esphome"},
+				Patterns:  []string{"assist_satellite.*"},
+			},
+		},
+	}
+
+	makeClient := func() *fakeClient {
+		return &fakeClient{
+			pipelines: &ha.PipelineList{
+				PreferredPipeline: "p-existing",
+				Pipelines: []ha.Pipeline{
+					{
+						ID:                   "p-existing",
+						Name:                 "Existing",
+						Language:             "de",
+						ConversationEngine:   "conversation.other",
+						ConversationLanguage: "de",
+						STTEngine:            nil,
+						PreferLocalIntents:   false,
+					},
+					{
+						ID:                   "p-insync",
+						Name:                 "InSync",
+						Language:             "en",
+						ConversationEngine:   "conversation.home_assistant",
+						ConversationLanguage: "en",
+					},
+				},
+			},
+			entities: []ha.EntityEntry{
+				{EntityID: "light.kitchen", Platform: "hue", Aliases: []string{"Old"}},
+				{EntityID: "sensor.sun", Platform: "sun", Options: &ha.EntityOptions{Conversation: &ha.ConversationOptions{ShouldExpose: new(true)}}},
+				{EntityID: "switch.in_sync", Platform: "zwave", Aliases: []string{"Sync Switch"}, Options: &ha.EntityOptions{Conversation: &ha.ConversationOptions{ShouldExpose: new(true)}}},
+				{EntityID: "sensor.dead_esphome", Platform: "esphome"},
+				{EntityID: "assist_satellite.dead", Platform: "wyoming"},
+				{EntityID: "sensor.keep_restored", Platform: "hue"},
+			},
+			states: []ha.EntityState{
+				{EntityID: "sensor.dead_esphome", Attributes: ha.StateAttributes{Restored: true}},
+				{EntityID: "assist_satellite.dead", Attributes: ha.StateAttributes{Restored: true}},
+				{EntityID: "sensor.keep_restored", Attributes: ha.StateAttributes{Restored: true}},
+				{EntityID: "sensor.orphan_not_in_reg", Attributes: ha.StateAttributes{Restored: true}},
+				{EntityID: "light.kitchen", Attributes: ha.StateAttributes{Restored: false}},
+			},
+		}
+	}
+
+	// Dry-run
+	var dryBuf bytes.Buffer
+	dryClient := makeClient()
+	sDry, err := syncer.New(dryClient, cfg, syncer.WithDiff(true), syncer.WithPrune(true), syncer.WithOutput(&dryBuf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sDry.Run(context.Background()); err != nil {
+		t.Fatalf("dry-run failed: %v", err)
+	}
+	if len(dryClient.created) != 0 || len(dryClient.updated) != 0 || dryClient.preferred != "" || len(dryClient.exposed) != 0 || len(dryClient.removed) != 0 {
+		t.Fatal("dry-run should not mutate client")
+	}
+	out := dryBuf.String()
+	for _, want := range []string{`+ pipeline "Jarvis"`, `~ pipeline "Existing"`, `~ preferred_pipeline:`, `~ expose light.kitchen: <unset> -> true`, `~ expose sensor.sun: true -> false`, `~ aliases light.kitchen:`, `- remove restored entity assist_satellite.dead`, `- remove restored entity sensor.dead_esphome`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in dry-run output:\n%s", want, out)
+		}
+	}
+
+	// Apply with summary
+	var applyBuf bytes.Buffer
+	applyClient := makeClient()
+	sum := runSummary(t)
+	sApply, err := syncer.New(applyClient, cfg, syncer.WithUpdate(true), syncer.WithPrune(true), syncer.WithOutput(&applyBuf), syncer.WithSummary(sum))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sApply.Run(context.Background()); err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+	if len(applyClient.created) != 1 || applyClient.created[0].Name != "Jarvis" {
+		t.Fatalf("expected Jarvis created, got %+v", applyClient.created)
+	}
+	if len(applyClient.updated) != 1 || applyClient.updated[0] != "p-existing" {
+		t.Fatalf("expected p-existing updated, got %+v", applyClient.updated)
+	}
+	if applyClient.preferred != "id-Jarvis" {
+		t.Fatalf("expected preferred id-Jarvis, got %q", applyClient.preferred)
+	}
+	if len(applyClient.exposed) != 1 || applyClient.exposed[0] != "light.kitchen" {
+		t.Fatalf("expected light.kitchen exposed, got %+v", applyClient.exposed)
+	}
+	if len(applyClient.unexposed) != 1 || applyClient.unexposed[0] != "sensor.sun" {
+		t.Fatalf("expected sensor.sun unexposed, got %+v", applyClient.unexposed)
+	}
+	if got := applyClient.aliases["light.kitchen"]; len(got) != 2 || got[0] != "Kitchen" || got[1] != "Main Light" {
+		t.Fatalf("unexpected aliases applied: %+v", got)
+	}
+	if len(applyClient.removed) != 2 {
+		t.Fatalf("expected 2 removed entities, got %+v", applyClient.removed)
+	}
+	snap := sum.Snapshot()
+	if snap.Counters["created"] != 1 || snap.Counters["updated"] != 5 || snap.Counters["deleted"] != 2 {
+		t.Fatalf("unexpected summary counters: %+v", snap.Counters)
+	}
+}
+
+func TestSyncerEdgeAndErrorPaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Assist-only run skips ListEntities; preferred by ID already in sync.
+	fc := &fakeClient{
+		pipelines: &ha.PipelineList{
+			PreferredPipeline: "p1",
+			Pipelines: []ha.Pipeline{
+				{ID: "p1", Name: "One", Language: "en", ConversationEngine: "c", ConversationLanguage: "en", STTEngine: new("stt")},
+			},
+		},
+	}
+	s, _ := syncer.New(fc, &config.Config{
+		Assist: &config.AssistConfig{
+			PreferredPipeline: "p1",
+			Pipelines: []config.PipelineConfig{
+				{Name: "One", Language: "en", ConversationEngine: "c", STTEngine: new("stt")},
+			},
+		},
+	})
+	if err := s.Run(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Assist without preferred_pipeline, plus failing output writer
+	sNoPref, _ := syncer.New(fc, &config.Config{
+		Assist: &config.AssistConfig{
+			Pipelines: []config.PipelineConfig{
+				{Name: "One", Language: "de", ConversationEngine: "c"},
+			},
+		},
+	}, syncer.WithOutput(errWriter{}))
+	if err := sNoPref.Run(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Preferred pipeline by ID that differs from currentID
+	sPrefByID, _ := syncer.New(&fakeClient{
+		pipelines: &ha.PipelineList{
+			PreferredPipeline: "p1",
+			Pipelines: []ha.Pipeline{
+				{ID: "p1", Name: "One"},
+				{ID: "p2", Name: "Two"},
+			},
+		},
+	}, &config.Config{
+		Assist: &config.AssistConfig{PreferredPipeline: "p2"},
+	})
+	if err := sPrefByID.Run(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Preferred pipeline not found
+	sMissingPref, _ := syncer.New(fc, &config.Config{
+		Assist: &config.AssistConfig{PreferredPipeline: "missing"},
+	})
+	if err := sMissingPref.Run(ctx); err == nil {
+		t.Fatal("expected error for missing preferred_pipeline")
+	}
+
+	// Strict mode fails on missing expose/aliases entity
+	fcEnt := &fakeClient{entities: []ha.EntityEntry{}}
+	sStrictExpose, _ := syncer.New(fcEnt, &config.Config{
+		Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"light.x": true}},
+	}, syncer.WithStrict(true))
+	if err := sStrictExpose.Run(ctx); err == nil {
+		t.Fatal("expected strict error for missing expose entity")
+	}
+	sStrictAlias, _ := syncer.New(fcEnt, &config.Config{
+		Aliases: map[string][]string{"light.x": {"X"}},
+	}, syncer.WithStrict(true))
+	if err := sStrictAlias.Run(ctx); err == nil {
+		t.Fatal("expected strict error for missing alias entity")
+	}
+
+	// Error propagation from client calls
+	boom := errors.New("boom")
+	errCases := []struct {
+		name string
+		fc   *fakeClient
+		cfg  *config.Config
+	}{
+		{
+			name: "ListPipelines",
+			fc:   &fakeClient{listPipeErr: boom},
+			cfg:  &config.Config{Assist: &config.AssistConfig{}},
+		},
+		{
+			name: "CreatePipeline",
+			fc:   &fakeClient{pipelines: &ha.PipelineList{}, createPipeErr: boom},
+			cfg:  &config.Config{Assist: &config.AssistConfig{Pipelines: []config.PipelineConfig{{Name: "a", Language: "en", ConversationEngine: "c"}}}},
+		},
+		{
+			name: "UpdatePipeline",
+			fc:   &fakeClient{pipelines: &ha.PipelineList{Pipelines: []ha.Pipeline{{ID: "1", Name: "a", Language: "de"}}}, updatePipeErr: boom},
+			cfg:  &config.Config{Assist: &config.AssistConfig{Pipelines: []config.PipelineConfig{{Name: "a", Language: "en", ConversationEngine: "c"}}}},
+		},
+		{
+			name: "SetPreferredPipeline",
+			fc:   &fakeClient{pipelines: &ha.PipelineList{PreferredPipeline: "other", Pipelines: []ha.Pipeline{{ID: "1", Name: "a"}}}, setPrefErr: boom},
+			cfg:  &config.Config{Assist: &config.AssistConfig{PreferredPipeline: "a"}},
+		},
+		{
+			name: "ListEntities",
+			fc:   &fakeClient{listEntErr: boom},
+			cfg:  &config.Config{Aliases: map[string][]string{"a.b": {"A"}}},
+		},
+		{
+			name: "ExposeEntities",
+			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b"}}, exposeErr: boom},
+			cfg:  &config.Config{Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"a.b": true}}},
+		},
+		{
+			name: "UnexposeEntities",
+			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b"}}, exposeErr: boom},
+			cfg:  &config.Config{Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"a.b": false}}},
+		},
+		{
+			name: "UpdateEntityAliases",
+			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b"}}, aliasErr: boom},
+			cfg:  &config.Config{Aliases: map[string][]string{"a.b": {"A"}}},
+		},
+		{
+			name: "ListStates",
+			fc:   &fakeClient{entities: []ha.EntityEntry{}, listStateErr: boom},
+			cfg:  &config.Config{Cleanup: &config.CleanupConfig{Restored: &config.RestoredCleanupConfig{Platforms: []string{"esphome"}}}},
+		},
+		{
+			name: "RemoveEntity",
+			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b", Platform: "esphome"}}, states: []ha.EntityState{{EntityID: "a.b", Attributes: ha.StateAttributes{Restored: true}}}, removeErr: boom},
+			cfg:  &config.Config{Cleanup: &config.CleanupConfig{Restored: &config.RestoredCleanupConfig{Platforms: []string{"esphome"}}}},
+		},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			su, _ := syncer.New(tc.fc, tc.cfg, syncer.WithUpdate(true), syncer.WithPrune(true))
+			if err := su.Run(ctx); !errors.Is(err, boom) {
+				t.Fatalf("expected boom error, got %v", err)
+			}
+		})
+	}
+}

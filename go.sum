@@ -1,0 +1,12 @@
+github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
+github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
+github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=
+github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
+github.com/dowhaus/appconf v0.1.2 h1:J/hc3W1O0+YIq7I8KzuWPKbOxLVo+CcyZUfeI7jYp8w=
+github.com/dowhaus/appconf v0.1.2/go.mod h1:/ZODmkB61Ehpdc27tvz6sxCahIFEYdTQcx5G6mqSfHg=
+github.com/dowhaus/apprun v0.7.2 h1:6JUcc2miWLUPh5oNKou1yjCFlI1ocUDsETQSmSEbmUY=
+github.com/dowhaus/apprun v0.7.2/go.mod h1:xY/840fWVdB5K0//ZzCHRNJCc0ZSUuQGLjdr08P6wKo=
+github.com/dowhaus/sets v0.2.1 h1:r9nnXZCIQLehOmf58G35huEydPG1ymKLO3JwcArc9to=
+github.com/dowhaus/sets v0.2.1/go.mod h1:koDY7IeejI2wapqT3wekhZ+bCzdOxL1U/mquZyL1c2c=
+go.yaml.in/yaml/v4 v4.0.0 h1:/LG1pNO84Z4l603j/xMn69CcS5OYhMQ/f7l2LoQUGuw=
+go.yaml.in/yaml/v4 v4.0.0/go.mod h1:aZqd9kCMsGL7AuUv/m/PvWLdg5sjJsZ4oHDEnfPPfY0=

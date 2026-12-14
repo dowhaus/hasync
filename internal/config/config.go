@@ -1,0 +1,245 @@
+// Package config loads and validates hasync configuration and env secrets.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"strings"
+
+	"github.com/dowhaus/appconf"
+	"github.com/dowhaus/sets"
+	"go.yaml.in/yaml/v4"
+)
+
+const defaultTimeoutSeconds = 15
+
+// Config holds the declarative Home Assistant reconciliation manifest.
+type Config struct {
+	URL            string              `json:"url,omitempty" yaml:"url,omitempty"`
+	TimeoutSeconds int                 `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	Assist         *AssistConfig       `json:"assist,omitempty" yaml:"assist,omitempty"`
+	Expose         *ExposeConfig       `json:"expose,omitempty" yaml:"expose,omitempty"`
+	Aliases        map[string][]string `json:"aliases,omitempty" yaml:"aliases,omitempty"`
+	Cleanup        *CleanupConfig      `json:"cleanup,omitempty" yaml:"cleanup,omitempty"`
+}
+
+// AssistConfig describes desired Assist pipelines and preferred pipeline.
+type AssistConfig struct {
+	PreferredPipeline string           `json:"preferred_pipeline,omitempty" yaml:"preferred_pipeline,omitempty"`
+	Pipelines         []PipelineConfig `json:"pipelines,omitempty" yaml:"pipelines,omitempty"`
+}
+
+// PipelineConfig describes a single Home Assistant Assist pipeline.
+type PipelineConfig struct {
+	Name                 string  `json:"name" yaml:"name"`
+	Language             string  `json:"language" yaml:"language"`
+	ConversationEngine   string  `json:"conversation_engine" yaml:"conversation_engine"`
+	ConversationLanguage string  `json:"conversation_language,omitempty" yaml:"conversation_language,omitempty"`
+	STTEngine            *string `json:"stt_engine,omitempty" yaml:"stt_engine,omitempty"`
+	STTLanguage          *string `json:"stt_language,omitempty" yaml:"stt_language,omitempty"`
+	TTSEngine            *string `json:"tts_engine,omitempty" yaml:"tts_engine,omitempty"`
+	TTSLanguage          *string `json:"tts_language,omitempty" yaml:"tts_language,omitempty"`
+	TTSVoice             *string `json:"tts_voice,omitempty" yaml:"tts_voice,omitempty"`
+	WakeWordEntity       *string `json:"wake_word_entity,omitempty" yaml:"wake_word_entity,omitempty"`
+	WakeWordID           *string `json:"wake_word_id,omitempty" yaml:"wake_word_id,omitempty"`
+	PreferLocalIntents   *bool   `json:"prefer_local_intents,omitempty" yaml:"prefer_local_intents,omitempty"`
+}
+
+// ExposeConfig describes desired conversation exposure per entity_id.
+type ExposeConfig struct {
+	Assistants []string        `json:"assistants,omitempty" yaml:"assistants,omitempty"`
+	Entities   map[string]bool `json:"entities,omitempty" yaml:"entities,omitempty"`
+}
+
+// CleanupConfig describes opt-in cleanup rules for dead entities.
+type CleanupConfig struct {
+	Restored *RestoredCleanupConfig `json:"restored,omitempty" yaml:"restored,omitempty"`
+}
+
+// RestoredCleanupConfig selects restored: true entities for removal.
+type RestoredCleanupConfig struct {
+	Platforms []string `json:"platforms,omitempty" yaml:"platforms,omitempty"`
+	Patterns  []string `json:"patterns,omitempty" yaml:"patterns,omitempty"`
+}
+
+// LoadFromAppConfOrFile loads the YAML manifest from --config (if set) or
+// fallbackPath when no manifest keys are already populated in appCfg.
+func LoadFromAppConfOrFile(appCfg *appconf.Config, fallbackPath string) (*Config, error) {
+	if appCfg == nil {
+		return nil, errors.New("appconf config is required")
+	}
+	if cfgPath := strings.TrimSpace(appCfg.GetString("config")); cfgPath != "" {
+		return LoadFile(cfgPath)
+	}
+	if fallbackPath != "" && !hasManifestKeys(appCfg) {
+		if _, err := os.Stat(fallbackPath); err == nil {
+			return LoadFile(fallbackPath)
+		}
+	}
+	return FromAppConf(appCfg)
+}
+
+// LoadFile reads and validates a YAML manifest from path.
+func LoadFile(path string) (*Config, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // path is a user-configured manifest file
+	if err != nil {
+		return nil, fmt.Errorf("reading config file: %w", err)
+	}
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parsing config file: %w", err)
+	}
+	return finalizeConfig(&cfg)
+}
+
+func hasManifestKeys(appCfg *appconf.Config) bool {
+	for _, key := range []string{"assist", "expose", "aliases", "cleanup"} {
+		if raw, ok := appCfg.Get(key); ok && raw != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// FromAppConf extracts and validates Config from an appconf.Config instance.
+func FromAppConf(appCfg *appconf.Config) (*Config, error) {
+	if appCfg == nil {
+		return nil, errors.New("appconf config is required")
+	}
+	cfg := Config{
+		URL:            strings.TrimSpace(appCfg.GetString("url")),
+		TimeoutSeconds: appCfg.GetInt("timeout_seconds"),
+	}
+	if err := decodeField(appCfg, "assist", &cfg.Assist); err != nil {
+		return nil, fmt.Errorf("parsing assist: %w", err)
+	}
+	if err := decodeField(appCfg, "expose", &cfg.Expose); err != nil {
+		return nil, fmt.Errorf("parsing expose: %w", err)
+	}
+	if err := decodeField(appCfg, "aliases", &cfg.Aliases); err != nil {
+		return nil, fmt.Errorf("parsing aliases: %w", err)
+	}
+	if err := decodeField(appCfg, "cleanup", &cfg.Cleanup); err != nil {
+		return nil, fmt.Errorf("parsing cleanup: %w", err)
+	}
+	return finalizeConfig(&cfg)
+}
+
+func finalizeConfig(cfg *Config) (*Config, error) {
+	cfg.URL = strings.TrimSpace(cfg.URL)
+	if cfg.TimeoutSeconds == 0 {
+		cfg.TimeoutSeconds = defaultTimeoutSeconds
+	}
+	if cfg.Expose != nil && len(cfg.Expose.Assistants) == 0 {
+		cfg.Expose.Assistants = []string{"conversation"}
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return cfg, nil
+}
+
+func decodeField(appCfg *appconf.Config, key string, dst any) error {
+	raw, ok := appCfg.Get(key)
+	if !ok || raw == nil {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dst)
+}
+
+func (c *Config) validate() error {
+	if c.TimeoutSeconds < 1 {
+		return fmt.Errorf("timeout_seconds must be positive, got %d", c.TimeoutSeconds)
+	}
+	if c.Assist != nil {
+		seen := sets.New[string]()
+		for i, p := range c.Assist.Pipelines {
+			if strings.TrimSpace(p.Name) == "" {
+				return fmt.Errorf("assist.pipelines[%d]: name is required", i)
+			}
+			if seen.Contains(p.Name) {
+				return fmt.Errorf("assist.pipelines[%d]: duplicate pipeline name %q", i, p.Name)
+			}
+			seen.Add(p.Name)
+			if strings.TrimSpace(p.Language) == "" {
+				return fmt.Errorf("assist.pipelines[%d] (%s): language is required", i, p.Name)
+			}
+			if strings.TrimSpace(p.ConversationEngine) == "" {
+				return fmt.Errorf("assist.pipelines[%d] (%s): conversation_engine is required", i, p.Name)
+			}
+		}
+	}
+	for entityID := range c.Aliases {
+		if strings.TrimSpace(entityID) == "" {
+			return errors.New("aliases: empty entity_id is not allowed")
+		}
+	}
+	if c.Expose != nil {
+		for entityID := range c.Expose.Entities {
+			if strings.TrimSpace(entityID) == "" {
+				return errors.New("expose.entities: empty entity_id is not allowed")
+			}
+		}
+	}
+	if c.Cleanup != nil && c.Cleanup.Restored != nil {
+		for _, pat := range c.Cleanup.Restored.Patterns {
+			if _, err := path.Match(pat, "sensor.example"); err != nil {
+				return fmt.Errorf("cleanup.restored.patterns: invalid pattern %q: %w", pat, err)
+			}
+		}
+	}
+	return nil
+}
+
+// LoadEnvFile parses KEY=VALUE lines from path.
+// A missing file returns (nil, false, nil) so callers can check process env.
+func LoadEnvFile(path string) (map[string]string, bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, false, nil
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // path is a user-configured env file
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	env := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		if k != "" {
+			env[k] = v
+		}
+	}
+	return env, true, nil
+}
+
+// LookupEnv returns key from getenv first, falling back to envMap.
+func LookupEnv(key string, envMap map[string]string, getenv func(string) string) string {
+	if getenv != nil {
+		if v := strings.TrimSpace(getenv(key)); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(envMap[key])
+}
