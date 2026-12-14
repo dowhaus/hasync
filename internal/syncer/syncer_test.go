@@ -184,7 +184,7 @@ func TestDryRunAndApply(t *testing.T) {
 		},
 		Expose: &config.ExposeConfig{
 			Assistants: []string{"conversation"},
-			Entities: map[string]bool{
+			Entities: map[string]bool{ //nolint:nosetmap // boolean expose state per entity_id, not a set
 				"light.kitchen":  true,
 				"sensor.sun":     false,
 				"switch.in_sync": true,
@@ -367,7 +367,7 @@ func TestSyncerEdgeAndErrorPaths(t *testing.T) {
 	// Strict mode fails on missing expose/aliases entity
 	fcEnt := &fakeClient{entities: []ha.EntityEntry{}}
 	sStrictExpose, _ := syncer.New(fcEnt, &config.Config{
-		Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"light.x": true}},
+		Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"light.x": true}}, //nolint:nosetmap // boolean expose state
 	}, syncer.WithStrict(true))
 	if err := sStrictExpose.Run(ctx); err == nil {
 		t.Fatal("expected strict error for missing expose entity")
@@ -414,12 +414,12 @@ func TestSyncerEdgeAndErrorPaths(t *testing.T) {
 		{
 			name: "ExposeEntities",
 			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b"}}, exposeErr: boom},
-			cfg:  &config.Config{Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"a.b": true}}},
+			cfg:  &config.Config{Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"a.b": true}}}, //nolint:nosetmap // boolean expose state
 		},
 		{
 			name: "UnexposeEntities",
 			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b"}}, exposeErr: boom},
-			cfg:  &config.Config{Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"a.b": false}}},
+			cfg:  &config.Config{Expose: &config.ExposeConfig{Assistants: []string{"conversation"}, Entities: map[string]bool{"a.b": false}}}, //nolint:nosetmap // boolean expose state
 		},
 		{
 			name: "UpdateEntityAliases",

@@ -118,7 +118,7 @@ func WithHTTPClient(hc *http.Client) Option {
 }
 
 type client struct {
-	baseURL    string
+	statesURL  *url.URL
 	wsURL      string
 	token      string
 	httpClient *http.Client
@@ -153,8 +153,11 @@ func NewClient(baseURL, token string, opts ...Option) (Client, error) {
 		Path:   strings.TrimRight(u.Path, "/") + "/api/websocket",
 	}
 
+	statesTarget := *u
+	statesTarget.Path = strings.TrimRight(u.Path, "/") + "/api/states"
+
 	c := &client{
-		baseURL:    baseURL,
+		statesURL:  &statesTarget,
 		wsURL:      wsTarget.String(),
 		token:      token,
 		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
@@ -258,10 +261,11 @@ func (c *client) RemoveEntity(ctx context.Context, entityID string) error {
 }
 
 func (c *client) ListStates(ctx context.Context) ([]EntityState, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/states", nil)
-	if err != nil {
-		return nil, err
-	}
+	req := (&http.Request{
+		Method: http.MethodGet,
+		URL:    c.statesURL,
+		Header: make(http.Header),
+	}).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -321,15 +325,13 @@ func (c *client) ensureConnectedLocked(ctx context.Context) (*websocket.Conn, er
 	if c.conn != nil {
 		return c.conn, nil
 	}
-	conn, resp, err := websocket.Dial(ctx, c.wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(ctx, c.wsURL, &websocket.DialOptions{ //nolint:bodyclose // coder/websocket closes resp.Body internally
 		HTTPClient: c.httpClient,
 	})
-	if resp != nil && resp.Body != nil {
-		if cerr := resp.Body.Close(); cerr != nil {
-			slog.Debug("closing websocket handshake body", "err", cerr)
-		}
-	}
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			slog.Debug("websocket dial failed", "status", resp.StatusCode)
+		}
 		return nil, fmt.Errorf("dialing %s: %w", c.wsURL, err)
 	}
 	conn.SetReadLimit(defaultReadLimit)
