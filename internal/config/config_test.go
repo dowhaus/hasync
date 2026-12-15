@@ -245,3 +245,74 @@ HASS_TOKEN='secret-token'
 		t.Fatalf("expected fallback from map, got %q", got)
 	}
 }
+
+func TestIntegrationsAndSubentriesConfigValidation(t *testing.T) {
+	t.Parallel()
+
+	appCfg := appconf.New()
+	appCfg.Set("integrations", []map[string]any{
+		{"domain": "wyoming", "title": "192.168.70.4:10300", "data": map[string]any{"host": "192.168.70.4", "port": 10300}},
+	}, appconf.SourceFile)
+	appCfg.Set("subentries", []map[string]any{
+		{"domain": "litellm", "type": "conversation", "title": "jarvis", "data": map[string]any{"model": "jarvis"}},
+	}, appconf.SourceFile)
+	cfg, err := config.FromAppConf(appCfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.Integrations) != 1 || len(cfg.Subentries) != 1 {
+		t.Fatalf("unexpected integrations/subentries: %+v", cfg)
+	}
+
+	errCases := []struct {
+		name  string
+		setup func(*appconf.Config)
+	}{
+		{
+			name:  "bad integrations type",
+			setup: func(c *appconf.Config) { c.Set("integrations", "bad", appconf.SourceFile) },
+		},
+		{
+			name:  "bad subentries type",
+			setup: func(c *appconf.Config) { c.Set("subentries", "bad", appconf.SourceFile) },
+		},
+		{
+			name:  "integration missing domain",
+			setup: func(c *appconf.Config) { c.Set("integrations", []map[string]any{{"title": "x"}}, appconf.SourceFile) },
+		},
+		{
+			name: "subentry missing domain",
+			setup: func(c *appconf.Config) {
+				c.Set("subentries", []map[string]any{{"type": "c", "title": "t", "data": map[string]any{"a": 1}}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "subentry missing type",
+			setup: func(c *appconf.Config) {
+				c.Set("subentries", []map[string]any{{"domain": "d", "title": "t", "data": map[string]any{"a": 1}}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "subentry missing title",
+			setup: func(c *appconf.Config) {
+				c.Set("subentries", []map[string]any{{"domain": "d", "type": "c", "data": map[string]any{"a": 1}}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "subentry missing data",
+			setup: func(c *appconf.Config) {
+				c.Set("subentries", []map[string]any{{"domain": "d", "type": "c", "title": "t"}}, appconf.SourceFile)
+			},
+		},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := appconf.New()
+			tc.setup(c)
+			if _, err := config.FromAppConf(c); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}

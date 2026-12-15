@@ -2,11 +2,14 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -83,6 +86,16 @@ func New(client ha.Client, cfg *config.Config, opts ...Option) (*Syncer, error) 
 // Run reconciles Assist pipelines, conversation exposures, entity aliases,
 // and (when prune is enabled) dead restored entities.
 func (s *Syncer) Run(ctx context.Context) error {
+	if len(s.cfg.Integrations) > 0 {
+		if err := s.reconcileIntegrations(ctx); err != nil {
+			return err
+		}
+	}
+	if len(s.cfg.Subentries) > 0 {
+		if err := s.reconcileSubentries(ctx); err != nil {
+			return err
+		}
+	}
 	if s.cfg.Assist != nil {
 		if err := s.reconcileAssist(ctx); err != nil {
 			return err
@@ -497,4 +510,182 @@ func normalizeAliases(in []string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
+	for _, ic := range s.cfg.Integrations {
+		entries, err := s.client.ListConfigEntries(ctx, ic.Domain)
+		if err != nil {
+			return fmt.Errorf("listing config entries for %s: %w", ic.Domain, err)
+		}
+		if hasMatchingEntry(entries, ic.Title) {
+			slog.Debug("integration already configured", "domain", ic.Domain, "title", ic.Title)
+			continue
+		}
+
+		label := ic.Domain
+		if ic.Title != "" {
+			label = fmt.Sprintf("%s (%s)", ic.Domain, ic.Title)
+		}
+		s.incCounter("drift", 1)
+		s.printf("+ integration %s\n", label)
+		if !s.update {
+			slog.Info("would add integration", "domain", ic.Domain, "title", ic.Title)
+			continue
+		}
+
+		flow, err := s.client.StartConfigFlow(ctx, ic.Domain)
+		if err != nil {
+			return fmt.Errorf("starting config flow for %s: %w", ic.Domain, err)
+		}
+		res, err := s.client.SubmitConfigFlow(ctx, flow.FlowID, ic.Data)
+		if err != nil {
+			s.abortConfigFlowBestEffort(ctx, flow.FlowID)
+			return fmt.Errorf("submitting config flow for %s: %w", ic.Domain, err)
+		}
+		if len(res.Errors) > 0 || res.Type != "create_entry" {
+			if res.FlowID != "" && res.Type != "create_entry" {
+				s.abortConfigFlowBestEffort(ctx, res.FlowID)
+			}
+			return fmt.Errorf("config flow for %s did not create entry (type=%q, errors=%v)", ic.Domain, res.Type, res.Errors)
+		}
+		s.incCounter("created", 1)
+		slog.Info("added integration", "domain", ic.Domain, "title", ic.Title)
+	}
+	return nil
+}
+
+func hasMatchingEntry(entries []ha.ConfigEntry, title string) bool {
+	if title == "" {
+		return len(entries) > 0
+	}
+	for _, e := range entries {
+		if e.Title == title {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Syncer) abortConfigFlowBestEffort(ctx context.Context, flowID string) {
+	if err := s.client.AbortConfigFlow(ctx, flowID); err != nil {
+		slog.Debug("aborting config flow", "flow_id", flowID, "err", err)
+	}
+}
+
+func (s *Syncer) reconcileSubentries(ctx context.Context) error {
+	for _, sc := range s.cfg.Subentries {
+		entries, err := s.client.ListConfigEntries(ctx, sc.Domain)
+		if err != nil {
+			return fmt.Errorf("listing config entries for %s: %w", sc.Domain, err)
+		}
+		entry, ok := findConfigEntry(entries, sc.EntryTitle)
+		if !ok {
+			return fmt.Errorf("subentry %s/%s: config entry %q not found", sc.Domain, sc.Title, sc.EntryTitle)
+		}
+		subs, err := s.client.ListSubentries(ctx, entry.EntryID)
+		if err != nil {
+			return fmt.Errorf("listing subentries for %s (%s): %w", sc.Domain, entry.EntryID, err)
+		}
+		sub, ok := findSubentry(subs, sc.Type, sc.Title)
+		if !ok {
+			return fmt.Errorf("subentry %s/%s (%s): not found", sc.Domain, sc.Title, sc.Type)
+		}
+
+		flow, err := s.client.StartSubentryFlow(ctx, entry.EntryID, sc.Type, sub.SubentryID)
+		if err != nil {
+			return fmt.Errorf("starting subentry flow for %s/%s: %w", sc.Domain, sc.Title, err)
+		}
+
+		changedKeys, submitData := diffSubentrySchema(flow.DataSchema, sc.Data)
+		if len(changedKeys) == 0 {
+			s.abortSubentryFlowBestEffort(ctx, flow.FlowID)
+			slog.Debug("subentry up to date", "domain", sc.Domain, "title", sc.Title)
+			continue
+		}
+
+		s.incCounter("drift", 1)
+		s.printf("~ subentry %s/%s: %s\n", sc.Domain, sc.Title, strings.Join(changedKeys, ", "))
+		if !s.update {
+			s.abortSubentryFlowBestEffort(ctx, flow.FlowID)
+			slog.Info("would update subentry", "domain", sc.Domain, "title", sc.Title, "keys", changedKeys)
+			continue
+		}
+
+		res, err := s.client.SubmitSubentryFlow(ctx, flow.FlowID, submitData)
+		if err != nil {
+			s.abortSubentryFlowBestEffort(ctx, flow.FlowID)
+			return fmt.Errorf("submitting subentry flow for %s/%s: %w", sc.Domain, sc.Title, err)
+		}
+		if len(res.Errors) > 0 {
+			if res.FlowID != "" {
+				s.abortSubentryFlowBestEffort(ctx, res.FlowID)
+			}
+			return fmt.Errorf("subentry flow for %s/%s returned errors: %v", sc.Domain, sc.Title, res.Errors)
+		}
+		s.incCounter("updated", 1)
+		slog.Info("updated subentry", "domain", sc.Domain, "title", sc.Title, "keys", changedKeys)
+	}
+	return nil
+}
+
+func (s *Syncer) abortSubentryFlowBestEffort(ctx context.Context, flowID string) {
+	if err := s.client.AbortSubentryFlow(ctx, flowID); err != nil {
+		slog.Debug("aborting subentry flow", "flow_id", flowID, "err", err)
+	}
+}
+
+func findConfigEntry(entries []ha.ConfigEntry, title string) (ha.ConfigEntry, bool) {
+	if title == "" {
+		if len(entries) == 0 {
+			return ha.ConfigEntry{}, false
+		}
+		return entries[0], true
+	}
+	for _, e := range entries {
+		if e.Title == title {
+			return e, true
+		}
+	}
+	return ha.ConfigEntry{}, false
+}
+
+func findSubentry(subs []ha.Subentry, subType, title string) (ha.Subentry, bool) {
+	for _, s := range subs {
+		if s.SubentryType == subType && s.Title == title {
+			return s, true
+		}
+	}
+	return ha.Subentry{}, false
+}
+
+func diffSubentrySchema(schema []ha.FlowField, desired map[string]any) ([]string, map[string]any) {
+	current := make(map[string]any, len(schema))
+	for _, f := range schema {
+		if f.Description != nil && f.Description.SuggestedValue != nil {
+			current[f.Name] = f.Description.SuggestedValue
+		} else if f.Default != nil {
+			current[f.Name] = f.Default
+		}
+	}
+	submitData := maps.Clone(current)
+	var changed []string
+	keys := slices.Sorted(maps.Keys(desired))
+	for _, k := range keys {
+		want := desired[k]
+		submitData[k] = want
+		if !jsonValuesEqual(current[k], want) {
+			changed = append(changed, k)
+		}
+	}
+	return changed, submitData
+}
+
+func jsonValuesEqual(a, b any) bool {
+	aj, errA := json.Marshal(a)
+	bj, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return bytes.Equal(aj, bj)
 }

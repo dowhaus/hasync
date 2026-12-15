@@ -48,6 +48,34 @@ func TestClientWebSocketAndREST(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"entity_id":"sensor.dead","attributes":{"restored":true}}]`))
 			return
 		}
+		if r.URL.Path == "/api/config/config_entries/flow" && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"flow_id":"f1","type":"form","step_id":"user","data_schema":[{"name":"host"}]}`))
+			return
+		}
+		if r.URL.Path == "/api/config/config_entries/flow/f1" {
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"flow_id":"f1","type":"create_entry"}`))
+			return
+		}
+		if r.URL.Path == "/api/config/config_entries/subentries/flow" && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"flow_id":"sf1","type":"form","step_id":"init","data_schema":[{"name":"model","default":"jarvis"}]}`))
+			return
+		}
+		if r.URL.Path == "/api/config/config_entries/subentries/flow/sf1" {
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"flow_id":"sf1","type":"create_entry"}`))
+			return
+		}
 		if r.URL.Path != "/api/websocket" {
 			http.NotFound(w, r)
 			return
@@ -102,6 +130,16 @@ func TestClientWebSocketAndREST(t *testing.T) {
 				})
 			case "assist_pipeline/pipeline/set_preferred", "homeassistant/expose_entity", "config/entity_registry/update":
 				_ = wsjson.Write(ctx, conn, map[string]any{"id": id, "type": "result", "success": true})
+			case "config_entries/get":
+				_ = wsjson.Write(ctx, conn, map[string]any{
+					"id": id, "type": "result", "success": true,
+					"result": []map[string]any{{"entry_id": "e1", "domain": "litellm", "title": "llm.dowhaus.com", "state": "loaded"}},
+				})
+			case "config_entries/subentries/list":
+				_ = wsjson.Write(ctx, conn, map[string]any{
+					"id": id, "type": "result", "success": true,
+					"result": []map[string]any{{"subentry_id": "s1", "subentry_type": "conversation", "title": "jarvis"}},
+				})
 			case "config/entity_registry/list":
 				_ = wsjson.Write(ctx, conn, map[string]any{
 					"id": id, "type": "result", "success": true,
@@ -171,6 +209,36 @@ func TestClientWebSocketAndREST(t *testing.T) {
 	if err != nil || len(states) != 1 || !states[0].Attributes.Restored {
 		t.Fatalf("ListStates failed: %+v err=%v", states, err)
 	}
+	entries, err := c.ListConfigEntries(ctx, "litellm")
+	if err != nil || len(entries) != 1 || entries[0].EntryID != "e1" {
+		t.Fatalf("ListConfigEntries failed: %+v err=%v", entries, err)
+	}
+	cf, err := c.StartConfigFlow(ctx, "wyoming")
+	if err != nil || cf.FlowID != "f1" {
+		t.Fatalf("StartConfigFlow failed: %+v err=%v", cf, err)
+	}
+	cfSub, err := c.SubmitConfigFlow(ctx, "f1", map[string]any{"host": "192.168.70.4", "port": 10300})
+	if err != nil || cfSub.Type != "create_entry" {
+		t.Fatalf("SubmitConfigFlow failed: %+v err=%v", cfSub, err)
+	}
+	if err := c.AbortConfigFlow(ctx, "f1"); err != nil {
+		t.Fatalf("AbortConfigFlow failed: %v", err)
+	}
+	subs, err := c.ListSubentries(ctx, "e1")
+	if err != nil || len(subs) != 1 || subs[0].SubentryID != "s1" {
+		t.Fatalf("ListSubentries failed: %+v err=%v", subs, err)
+	}
+	sf, err := c.StartSubentryFlow(ctx, "e1", "conversation", "s1")
+	if err != nil || sf.FlowID != "sf1" {
+		t.Fatalf("StartSubentryFlow failed: %+v err=%v", sf, err)
+	}
+	sfSub, err := c.SubmitSubentryFlow(ctx, "sf1", map[string]any{"model": "jarvis"})
+	if err != nil || sfSub.Type != "create_entry" {
+		t.Fatalf("SubmitSubentryFlow failed: %+v err=%v", sfSub, err)
+	}
+	if err := c.AbortSubentryFlow(ctx, "sf1"); err != nil {
+		t.Fatalf("AbortSubentryFlow failed: %v", err)
+	}
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
@@ -208,6 +276,27 @@ func TestClientErrorPaths(t *testing.T) {
 	}
 	if _, err := c.ListStates(ctx); err == nil {
 		t.Fatal("expected 403 error from ListStates")
+	}
+	if _, err := c.ListConfigEntries(ctx, "wyoming"); err == nil {
+		t.Fatal("expected auth_invalid error from ListConfigEntries")
+	}
+	if _, err := c.ListSubentries(ctx, "e1"); err == nil {
+		t.Fatal("expected auth_invalid error from ListSubentries")
+	}
+	if _, err := c.StartConfigFlow(ctx, "wyoming"); err == nil {
+		t.Fatal("expected error from StartConfigFlow")
+	}
+	if _, err := c.SubmitConfigFlow(ctx, "f1", map[string]any{"x": 1}); err == nil {
+		t.Fatal("expected error from SubmitConfigFlow")
+	}
+	if _, err := c.SubmitConfigFlow(ctx, "f1", map[string]any{"bad": func() {}}); err == nil {
+		t.Fatal("expected json marshal error from SubmitConfigFlow")
+	}
+	if _, err := c.StartSubentryFlow(ctx, "e1", "conversation", "s1"); err == nil {
+		t.Fatal("expected error from StartSubentryFlow")
+	}
+	if _, err := c.SubmitSubentryFlow(ctx, "sf1", map[string]any{"x": 1}); err == nil {
+		t.Fatal("expected error from SubmitSubentryFlow")
 	}
 
 	// Unexpected handshake type + bad JSON from /api/states
