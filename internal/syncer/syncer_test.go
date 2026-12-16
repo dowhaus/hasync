@@ -16,14 +16,18 @@ import (
 type fakeClient struct {
 	pipelines     *ha.PipelineList
 	entities      []ha.EntityEntry
+	devices       []ha.DeviceEntry
 	states        []ha.EntityState
 	listPipeErr   error
 	createPipeErr error
 	updatePipeErr error
 	setPrefErr    error
 	listEntErr    error
+	listDevErr    error
 	exposeErr     error
 	aliasErr      error
+	entityAreaErr error
+	deviceAreaErr error
 	removeErr     error
 	listStateErr  error
 
@@ -48,6 +52,8 @@ type fakeClient struct {
 	exposed         []string
 	unexposed       []string
 	aliases         map[string][]string
+	entityAreas     map[string]*string
+	deviceAreas     map[string]*string
 	removed         []string
 	submittedConfig []map[string]any
 	submittedSub    []map[string]any
@@ -126,6 +132,35 @@ func (f *fakeClient) UpdateEntityAliases(_ context.Context, entityID string, ali
 		f.aliases = make(map[string][]string)
 	}
 	f.aliases[entityID] = aliases
+	return nil
+}
+
+func (f *fakeClient) ListDevices(context.Context) ([]ha.DeviceEntry, error) {
+	if f.listDevErr != nil {
+		return nil, f.listDevErr
+	}
+	return f.devices, nil
+}
+
+func (f *fakeClient) UpdateEntityArea(_ context.Context, entityID string, areaID *string) error {
+	if f.entityAreaErr != nil {
+		return f.entityAreaErr
+	}
+	if f.entityAreas == nil {
+		f.entityAreas = make(map[string]*string)
+	}
+	f.entityAreas[entityID] = areaID
+	return nil
+}
+
+func (f *fakeClient) UpdateDeviceArea(_ context.Context, deviceID string, areaID *string) error {
+	if f.deviceAreaErr != nil {
+		return f.deviceAreaErr
+	}
+	if f.deviceAreas == nil {
+		f.deviceAreas = make(map[string]*string)
+	}
+	f.deviceAreas[deviceID] = areaID
 	return nil
 }
 
@@ -692,5 +727,95 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestReconcileAreas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	kitchen := "kitchen"
+	outside := "outside"
+	dev1 := "dev-met"
+
+	// Dry-run and in-sync + missing entity (non-strict)
+	fc := &fakeClient{
+		entities: []ha.EntityEntry{
+			{EntityID: "light.kitchen", AreaID: &kitchen},
+			{EntityID: "weather.forecast_home", DeviceID: &dev1},
+			{EntityID: "sensor.unlocated"},
+		},
+		devices: []ha.DeviceEntry{
+			{ID: dev1, AreaID: &kitchen},
+		},
+	}
+	cfg := &config.Config{
+		Areas: map[string]string{
+			"light.kitchen":         "kitchen",
+			"weather.forecast_home": "outside",
+			"sensor.unlocated":      "outside",
+			"sensor.missing":        "outside",
+		},
+	}
+	var out bytes.Buffer
+	s, err := syncer.New(fc, cfg, syncer.WithDiff(true), syncer.WithOutput(&out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Run(ctx); err != nil {
+		t.Fatalf("dry-run Run failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `~ area weather.forecast_home: "kitchen" -> "outside"`) || len(fc.entityAreas) != 0 {
+		t.Fatalf("unexpected dry-run output=%q entityAreas=%v", out.String(), fc.entityAreas)
+	}
+
+	// Update: entity update succeeds for sensor.unlocated, falls back to device update for weather.forecast_home
+	fc.entityAreaErr = nil
+	sUpd, _ := syncer.New(fc, &config.Config{
+		Areas: map[string]string{"sensor.unlocated": "outside"},
+	}, syncer.WithUpdate(true))
+	if err := sUpd.Run(ctx); err != nil {
+		t.Fatalf("entity area update failed: %v", err)
+	}
+	if fc.entityAreas["sensor.unlocated"] == nil || *fc.entityAreas["sensor.unlocated"] != outside {
+		t.Fatalf("expected entity area outside, got %v", fc.entityAreas)
+	}
+
+	// Device fallback when entity update errors
+	fc2 := &fakeClient{
+		entities:      []ha.EntityEntry{{EntityID: "weather.forecast_home", DeviceID: &dev1}},
+		devices:       []ha.DeviceEntry{{ID: dev1, AreaID: &kitchen}},
+		entityAreaErr: errors.New("set on device instead"),
+	}
+	sDev, _ := syncer.New(fc2, &config.Config{
+		Areas: map[string]string{"weather.forecast_home": "outside"},
+	}, syncer.WithUpdate(true))
+	if err := sDev.Run(ctx); err != nil {
+		t.Fatalf("device fallback failed: %v", err)
+	}
+	if fc2.deviceAreas[dev1] == nil || *fc2.deviceAreas[dev1] != outside {
+		t.Fatalf("expected device area outside, got %v", fc2.deviceAreas)
+	}
+
+	// Error paths: ListDevices, strict missing entity, entity update error without device
+	if err := func() error {
+		su, _ := syncer.New(&fakeClient{listDevErr: errors.New("dev boom")}, cfg)
+		return su.Run(ctx)
+	}(); err == nil {
+		t.Fatal("expected ListDevices error")
+	}
+	if err := func() error {
+		su, _ := syncer.New(fc, &config.Config{Areas: map[string]string{"sensor.missing": "outside"}}, syncer.WithStrict(true))
+		return su.Run(ctx)
+	}(); err == nil {
+		t.Fatal("expected strict missing entity error")
+	}
+	if err := func() error {
+		su, _ := syncer.New(&fakeClient{
+			entities:      []ha.EntityEntry{{EntityID: "sensor.x"}},
+			entityAreaErr: errors.New("boom"),
+		}, &config.Config{Areas: map[string]string{"sensor.x": "outside"}}, syncer.WithUpdate(true))
+		return su.Run(ctx)
+	}(); err == nil {
+		t.Fatal("expected entityAreaErr when no deviceID")
 	}
 }
