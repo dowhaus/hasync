@@ -148,6 +148,11 @@ func TestClientWebSocketAndREST(t *testing.T) {
 					"id": id, "type": "result", "success": true,
 					"result": []map[string]any{{"entity_id": "light.kitchen", "platform": "hue"}},
 				})
+			case "config/entity_registry/get":
+				_ = wsjson.Write(ctx, conn, map[string]any{
+					"id": id, "type": "result", "success": true,
+					"result": map[string]any{"entity_id": req["entity_id"], "platform": "hue", "aliases": []string{"Kitchen"}},
+				})
 			case "config/device_registry/list":
 				_ = wsjson.Write(ctx, conn, map[string]any{
 					"id": id, "type": "result", "success": true,
@@ -196,6 +201,10 @@ func TestClientWebSocketAndREST(t *testing.T) {
 	entities, err := c.ListEntities(ctx)
 	if err != nil || len(entities) != 1 {
 		t.Fatalf("ListEntities failed: %+v err=%v", entities, err)
+	}
+	ent, err := c.GetEntity(ctx, "light.kitchen")
+	if err != nil || ent.EntityID != "light.kitchen" || len(ent.Aliases) != 1 {
+		t.Fatalf("GetEntity failed: %+v err=%v", ent, err)
 	}
 	if err := c.ExposeEntities(ctx, []string{"conversation"}, []string{"light.kitchen"}, true); err != nil {
 		t.Fatalf("ExposeEntities failed: %v", err)
@@ -373,6 +382,9 @@ func TestClientErrorPaths(t *testing.T) {
 	}
 	if _, err := c3.ListEntities(ctx); err == nil {
 		t.Fatal("expected ListEntities error")
+	}
+	if _, err := c3.GetEntity(ctx, "light.kitchen"); err == nil {
+		t.Fatal("expected GetEntity error")
 	}
 
 	// Dial error (closed server)
