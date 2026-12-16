@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/dowhaus/hasync/compare/v0.1.0...v0.2.0) (2026-12-16)
+
+
+### Features
+
+* add integrations and subentries reconciliation via HA flows ([#5](https://github.com/dowhaus/hasync/issues/5)) ([34fc347](https://github.com/dowhaus/hasync/commit/34fc3471ac066a16e2cca2c8851ffd25d9db1604))
+
 ## 0.1.0 (2026-12-14)
 
 
