@@ -473,17 +473,23 @@ func TestClientErrorPaths(t *testing.T) {
 	}))
 	defer okSrv.Close()
 
-	cOK, _ := ha.NewClient(okSrv.URL, "tok")
-	if _, err := cOK.ListPipelines(ctx); err != nil {
-		t.Fatalf("unexpected error connecting: %v", err)
-	}
-	cancelCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := cOK.ListPipelines(cancelCtx); err == nil {
-		t.Fatal("expected cancelled context error on call write")
-	}
-	if _, err := cOK.ListDevices(cancelCtx); err == nil {
-		t.Fatal("expected cancelled context error on ListDevices")
+	for range 16 {
+		cLoop, dialErr := ha.NewClient(okSrv.URL, "tok")
+		if dialErr != nil {
+			t.Fatalf("unexpected error connecting: %v", dialErr)
+		}
+		if _, err := cLoop.ListPipelines(ctx); err != nil {
+			t.Fatalf("unexpected error connecting: %v", err)
+		}
+		cancelCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := cLoop.ListPipelines(cancelCtx); err == nil {
+			t.Fatal("expected cancelled context error on call write")
+		}
+		if _, err := cLoop.ListDevices(cancelCtx); err == nil {
+			t.Fatal("expected cancelled context error on ListDevices")
+		}
+		_ = cLoop.Close()
 	}
 }
 
