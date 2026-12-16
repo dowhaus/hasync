@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/dowhaus/hasync/compare/v0.3.0...v0.3.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **syncer:** fetch entity aliases via config/entity_registry/get ([#9](https://github.com/dowhaus/hasync/issues/9)) ([b90b465](https://github.com/dowhaus/hasync/commit/b90b465530656da4be774a250adad77a10bedf98))
+
 ## [0.3.0](https://github.com/dowhaus/hasync/compare/v0.2.0...v0.3.0) (2026-12-16)
 
 
