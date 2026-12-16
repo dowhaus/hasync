@@ -163,7 +163,7 @@ func WithHTTPClient(hc *http.Client) Option {
 }
 
 type client struct {
-	baseURL    string
+	baseURL    *url.URL
 	wsURL      string
 	token      string
 	httpClient *http.Client
@@ -199,7 +199,7 @@ func NewClient(baseURL, token string, opts ...Option) (Client, error) {
 	}
 
 	c := &client{
-		baseURL:    baseURL,
+		baseURL:    u,
 		wsURL:      wsTarget.String(),
 		token:      token,
 		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
@@ -377,18 +377,22 @@ func (c *client) AbortSubentryFlow(ctx context.Context, flowID string) error {
 }
 
 func (c *client) doJSON(ctx context.Context, method, path string, reqBody any, out any) error {
-	var bodyReader io.Reader
+	var bodyCloser io.ReadCloser
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
 			return fmt.Errorf("encoding %s %s: %w", method, path, err)
 		}
-		bodyReader = bytes.NewReader(raw)
+		bodyCloser = io.NopCloser(bytes.NewReader(raw))
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
-	if err != nil {
-		return err
-	}
+	target := *c.baseURL
+	target.Path = strings.TrimRight(c.baseURL.Path, "/") + path
+	req := (&http.Request{
+		Method: method,
+		URL:    &target,
+		Header: make(http.Header),
+		Body:   bodyCloser,
+	}).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -452,15 +456,13 @@ func (c *client) ensureConnectedLocked(ctx context.Context) (*websocket.Conn, er
 	if c.conn != nil {
 		return c.conn, nil
 	}
-	conn, resp, err := websocket.Dial(ctx, c.wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(ctx, c.wsURL, &websocket.DialOptions{ //nolint:bodyclose // coder/websocket closes resp.Body internally
 		HTTPClient: c.httpClient,
 	})
-	if resp != nil && resp.Body != nil {
-		if cerr := resp.Body.Close(); cerr != nil {
-			slog.Debug("closing websocket handshake body", "err", cerr)
-		}
-	}
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			slog.Debug("websocket dial failed", "status", resp.StatusCode)
+		}
 		return nil, fmt.Errorf("dialing %s: %w", c.wsURL, err)
 	}
 	conn.SetReadLimit(defaultReadLimit)

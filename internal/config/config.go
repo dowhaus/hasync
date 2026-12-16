@@ -69,7 +69,7 @@ type PipelineConfig struct {
 // ExposeConfig describes desired conversation exposure per entity_id.
 type ExposeConfig struct {
 	Assistants []string        `json:"assistants,omitempty" yaml:"assistants,omitempty"`
-	Entities   map[string]bool `json:"entities,omitempty" yaml:"entities,omitempty"`
+	Entities   map[string]bool `json:"entities,omitempty" yaml:"entities,omitempty"` //nolint:nosetmap // boolean expose state per entity_id, not a set
 }
 
 // CleanupConfig describes opt-in cleanup rules for dead entities.

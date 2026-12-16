@@ -2,8 +2,11 @@ package ha_test
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -411,6 +414,32 @@ func TestClientErrorPaths(t *testing.T) {
 	if _, err := cBodyErr.ListStates(ctx); err == nil {
 		t.Fatal("expected ListStates body read error")
 	}
+	if _, err := cBodyErr.ListPipelines(ctx); err == nil {
+		t.Fatal("expected dial error with failing resp.Body.Close")
+	}
+
+	// 101 upgrade with fake ReadWriteCloser that returns auth_required, then fails Write & Close
+	wsFailClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			accept := base64.StdEncoding.EncodeToString(sum[:])
+			hdr := make(http.Header)
+			hdr.Set("Connection", "Upgrade")
+			hdr.Set("Upgrade", "websocket")
+			hdr.Set("Sec-WebSocket-Accept", accept)
+			payload := `{"type":"auth_required"}`
+			frame := append([]byte{0x81, byte(len(payload))}, payload...)
+			return &http.Response{
+				StatusCode: http.StatusSwitchingProtocols,
+				Header:     hdr,
+				Body:       &failWSReadWriteCloser{data: frame},
+			}, nil
+		}),
+	}
+	cWSFail, _ := ha.NewClient("https://ha.local", "tok", ha.WithHTTPClient(wsFailClient))
+	if _, err := cWSFail.ListPipelines(ctx); err == nil {
+		t.Fatal("expected auth write error")
+	}
 
 	// Cancelled context on write after already connected
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -437,12 +466,6 @@ func TestClientErrorPaths(t *testing.T) {
 	if _, err := cOK.ListPipelines(cancelCtx); err == nil {
 		t.Fatal("expected cancelled context error on call write")
 	}
-
-	// Nil context for ListStates NewRequestWithContext error
-	//nolint:staticcheck // intentionally passing nil context to cover NewRequestWithContext error
-	if _, err := cOK.ListStates(nil); err == nil {
-		t.Fatal("expected error for nil context")
-	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -453,3 +476,20 @@ type errReadCloser struct{}
 
 func (errReadCloser) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 func (errReadCloser) Close() error             { return errors.New("close failed") }
+
+type failWSReadWriteCloser struct {
+	data []byte
+	off  int
+}
+
+func (f *failWSReadWriteCloser) Read(p []byte) (int, error) {
+	if f.off >= len(f.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[f.off:])
+	f.off += n
+	return n, nil
+}
+
+func (f *failWSReadWriteCloser) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+func (f *failWSReadWriteCloser) Close() error              { return errors.New("close failed") }
