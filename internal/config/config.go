@@ -20,10 +20,28 @@ const defaultTimeoutSeconds = 15
 type Config struct {
 	URL            string              `json:"url,omitempty" yaml:"url,omitempty"`
 	TimeoutSeconds int                 `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	Integrations   []IntegrationConfig `json:"integrations,omitempty" yaml:"integrations,omitempty"`
+	Subentries     []SubentryConfig    `json:"subentries,omitempty" yaml:"subentries,omitempty"`
 	Assist         *AssistConfig       `json:"assist,omitempty" yaml:"assist,omitempty"`
 	Expose         *ExposeConfig       `json:"expose,omitempty" yaml:"expose,omitempty"`
 	Aliases        map[string][]string `json:"aliases,omitempty" yaml:"aliases,omitempty"`
 	Cleanup        *CleanupConfig      `json:"cleanup,omitempty" yaml:"cleanup,omitempty"`
+}
+
+// IntegrationConfig ensures a Home Assistant config entry exists via Config Flow.
+type IntegrationConfig struct {
+	Domain string         `json:"domain" yaml:"domain"`
+	Title  string         `json:"title,omitempty" yaml:"title,omitempty"`
+	Data   map[string]any `json:"data,omitempty" yaml:"data,omitempty"`
+}
+
+// SubentryConfig reconciles a Home Assistant config entry subentry via Reconfigure Flow.
+type SubentryConfig struct {
+	Domain     string         `json:"domain" yaml:"domain"`
+	EntryTitle string         `json:"entry_title,omitempty" yaml:"entry_title,omitempty"`
+	Type       string         `json:"type" yaml:"type"`
+	Title      string         `json:"title" yaml:"title"`
+	Data       map[string]any `json:"data" yaml:"data"`
 }
 
 // AssistConfig describes desired Assist pipelines and preferred pipeline.
@@ -96,7 +114,7 @@ func LoadFile(path string) (*Config, error) {
 }
 
 func hasManifestKeys(appCfg *appconf.Config) bool {
-	for _, key := range []string{"assist", "expose", "aliases", "cleanup"} {
+	for _, key := range []string{"integrations", "subentries", "assist", "expose", "aliases", "cleanup"} {
 		if raw, ok := appCfg.Get(key); ok && raw != nil {
 			return true
 		}
@@ -112,6 +130,12 @@ func FromAppConf(appCfg *appconf.Config) (*Config, error) {
 	cfg := Config{
 		URL:            strings.TrimSpace(appCfg.GetString("url")),
 		TimeoutSeconds: appCfg.GetInt("timeout_seconds"),
+	}
+	if err := decodeField(appCfg, "integrations", &cfg.Integrations); err != nil {
+		return nil, fmt.Errorf("parsing integrations: %w", err)
+	}
+	if err := decodeField(appCfg, "subentries", &cfg.Subentries); err != nil {
+		return nil, fmt.Errorf("parsing subentries: %w", err)
 	}
 	if err := decodeField(appCfg, "assist", &cfg.Assist); err != nil {
 		return nil, fmt.Errorf("parsing assist: %w", err)
@@ -157,6 +181,25 @@ func decodeField(appCfg *appconf.Config, key string, dst any) error {
 func (c *Config) validate() error {
 	if c.TimeoutSeconds < 1 {
 		return fmt.Errorf("timeout_seconds must be positive, got %d", c.TimeoutSeconds)
+	}
+	for i, ic := range c.Integrations {
+		if strings.TrimSpace(ic.Domain) == "" {
+			return fmt.Errorf("integrations[%d]: domain is required", i)
+		}
+	}
+	for i, sc := range c.Subentries {
+		if strings.TrimSpace(sc.Domain) == "" {
+			return fmt.Errorf("subentries[%d]: domain is required", i)
+		}
+		if strings.TrimSpace(sc.Type) == "" {
+			return fmt.Errorf("subentries[%d]: type is required", i)
+		}
+		if strings.TrimSpace(sc.Title) == "" {
+			return fmt.Errorf("subentries[%d]: title is required", i)
+		}
+		if len(sc.Data) == 0 {
+			return fmt.Errorf("subentries[%d]: data is required", i)
+		}
 	}
 	if c.Assist != nil {
 		seen := sets.New[string]()

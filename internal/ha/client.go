@@ -2,6 +2,7 @@
 package ha
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,7 +35,51 @@ type Client interface {
 	UpdateEntityAliases(ctx context.Context, entityID string, aliases []string) error
 	RemoveEntity(ctx context.Context, entityID string) error
 	ListStates(ctx context.Context) ([]EntityState, error)
+	ListConfigEntries(ctx context.Context, domain string) ([]ConfigEntry, error)
+	StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error)
+	SubmitConfigFlow(ctx context.Context, flowID string, data map[string]any) (*FlowResponse, error)
+	AbortConfigFlow(ctx context.Context, flowID string) error
+	ListSubentries(ctx context.Context, entryID string) ([]Subentry, error)
+	StartSubentryFlow(ctx context.Context, entryID, subentryType, subentryID string) (*FlowResponse, error)
+	SubmitSubentryFlow(ctx context.Context, flowID string, data map[string]any) (*FlowResponse, error)
+	AbortSubentryFlow(ctx context.Context, flowID string) error
 	Close() error
+}
+
+// ConfigEntry represents a Home Assistant config entry from config_entries/get.
+type ConfigEntry struct {
+	EntryID string `json:"entry_id"`
+	Domain  string `json:"domain"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+}
+
+// Subentry represents a config entry subentry from config_entries/subentries/list.
+type Subentry struct {
+	SubentryID   string `json:"subentry_id"`
+	SubentryType string `json:"subentry_type"`
+	Title        string `json:"title"`
+}
+
+// FlowResponse represents a Home Assistant config or subentry flow step.
+type FlowResponse struct {
+	FlowID     string            `json:"flow_id"`
+	Type       string            `json:"type"`
+	StepID     string            `json:"step_id"`
+	DataSchema []FlowField       `json:"data_schema"`
+	Errors     map[string]string `json:"errors"`
+}
+
+// FlowField describes a single field in a flow's data_schema.
+type FlowField struct {
+	Name        string                `json:"name"`
+	Default     any                   `json:"default,omitempty"`
+	Description *FlowFieldDescription `json:"description,omitempty"`
+}
+
+// FlowFieldDescription holds optional suggested_value metadata for a flow field.
+type FlowFieldDescription struct {
+	SuggestedValue any `json:"suggested_value,omitempty"`
 }
 
 // PipelineList is returned by assist_pipeline/pipeline/list.
@@ -118,7 +163,7 @@ func WithHTTPClient(hc *http.Client) Option {
 }
 
 type client struct {
-	statesURL  *url.URL
+	baseURL    *url.URL
 	wsURL      string
 	token      string
 	httpClient *http.Client
@@ -153,11 +198,8 @@ func NewClient(baseURL, token string, opts ...Option) (Client, error) {
 		Path:   strings.TrimRight(u.Path, "/") + "/api/websocket",
 	}
 
-	statesTarget := *u
-	statesTarget.Path = strings.TrimRight(u.Path, "/") + "/api/states"
-
 	c := &client{
-		statesURL:  &statesTarget,
+		baseURL:    u,
 		wsURL:      wsTarget.String(),
 		token:      token,
 		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
@@ -261,33 +303,122 @@ func (c *client) RemoveEntity(ctx context.Context, entityID string) error {
 }
 
 func (c *client) ListStates(ctx context.Context) ([]EntityState, error) {
+	var states []EntityState
+	if err := c.doJSON(ctx, http.MethodGet, "/api/states", nil, &states); err != nil {
+		return nil, err
+	}
+	return states, nil
+}
+
+func (c *client) ListConfigEntries(ctx context.Context, domain string) ([]ConfigEntry, error) {
+	req := map[string]any{"type": "config_entries/get"}
+	if domain != "" {
+		req["domain"] = domain
+	}
+	var out []ConfigEntry
+	if err := c.call(ctx, req, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *client) StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error) {
+	var out FlowResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/config/config_entries/flow", map[string]any{"handler": handler}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *client) SubmitConfigFlow(ctx context.Context, flowID string, data map[string]any) (*FlowResponse, error) {
+	var out FlowResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/config/config_entries/flow/"+url.PathEscape(flowID), data, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *client) AbortConfigFlow(ctx context.Context, flowID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/config/config_entries/flow/"+url.PathEscape(flowID), nil, nil)
+}
+
+func (c *client) ListSubentries(ctx context.Context, entryID string) ([]Subentry, error) {
+	var out []Subentry
+	if err := c.call(ctx, map[string]any{
+		"type":     "config_entries/subentries/list",
+		"entry_id": entryID,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *client) StartSubentryFlow(ctx context.Context, entryID, subentryType, subentryID string) (*FlowResponse, error) {
+	var out FlowResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/config/config_entries/subentries/flow", map[string]any{
+		"handler":     []string{entryID, subentryType},
+		"subentry_id": subentryID,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *client) SubmitSubentryFlow(ctx context.Context, flowID string, data map[string]any) (*FlowResponse, error) {
+	var out FlowResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/config/config_entries/subentries/flow/"+url.PathEscape(flowID), data, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *client) AbortSubentryFlow(ctx context.Context, flowID string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/config/config_entries/subentries/flow/"+url.PathEscape(flowID), nil, nil)
+}
+
+func (c *client) doJSON(ctx context.Context, method, path string, reqBody any, out any) error {
+	var bodyCloser io.ReadCloser
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encoding %s %s: %w", method, path, err)
+		}
+		bodyCloser = io.NopCloser(bytes.NewReader(raw))
+	}
+	target := *c.baseURL
+	target.Path = strings.TrimRight(c.baseURL.Path, "/") + path
 	req := (&http.Request{
-		Method: http.MethodGet,
-		URL:    c.statesURL,
+		Method: method,
+		URL:    &target,
 		Header: make(http.Header),
+		Body:   bodyCloser,
 	}).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); cerr != nil {
-			slog.Debug("closing states response body", "err", cerr)
+			slog.Debug("closing HTTP response body", "path", path, "err", cerr)
 		}
 	}()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("GET /api/states returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var states []EntityState
-	if err := json.Unmarshal(body, &states); err != nil {
-		return nil, fmt.Errorf("decoding /api/states: %w", err)
+	if out != nil && len(body) > 0 {
+		if err := json.Unmarshal(body, out); err != nil {
+			return fmt.Errorf("decoding %s %s: %w", method, path, err)
+		}
 	}
-	return states, nil
+	return nil
 }
 
 func (c *client) Close() error {

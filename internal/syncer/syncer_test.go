@@ -27,13 +27,31 @@ type fakeClient struct {
 	removeErr     error
 	listStateErr  error
 
-	created   []ha.PipelineInput
-	updated   []string
-	preferred string
-	exposed   []string
-	unexposed []string
-	aliases   map[string][]string
-	removed   []string
+	configEntries       []ha.ConfigEntry
+	subentries          []ha.Subentry
+	configFlow          *ha.FlowResponse
+	configSubmitResp    *ha.FlowResponse
+	subentryFlow        *ha.FlowResponse
+	subentrySubmitResp  *ha.FlowResponse
+	listEntriesErr      error
+	startConfigFlowErr  error
+	submitConfigFlowErr error
+	abortConfigFlowErr  error
+	listSubentriesErr   error
+	startSubFlowErr     error
+	submitSubFlowErr    error
+	abortSubFlowErr     error
+
+	created         []ha.PipelineInput
+	updated         []string
+	preferred       string
+	exposed         []string
+	unexposed       []string
+	aliases         map[string][]string
+	removed         []string
+	submittedConfig []map[string]any
+	submittedSub    []map[string]any
+	abortedFlows    []string
 }
 
 func (f *fakeClient) ListPipelines(context.Context) (*ha.PipelineList, error) {
@@ -124,6 +142,60 @@ func (f *fakeClient) ListStates(context.Context) ([]ha.EntityState, error) {
 		return nil, f.listStateErr
 	}
 	return f.states, nil
+}
+
+func (f *fakeClient) ListConfigEntries(context.Context, string) ([]ha.ConfigEntry, error) {
+	if f.listEntriesErr != nil {
+		return nil, f.listEntriesErr
+	}
+	return f.configEntries, nil
+}
+
+func (f *fakeClient) StartConfigFlow(context.Context, string) (*ha.FlowResponse, error) {
+	if f.startConfigFlowErr != nil {
+		return nil, f.startConfigFlowErr
+	}
+	return f.configFlow, nil
+}
+
+func (f *fakeClient) SubmitConfigFlow(_ context.Context, _ string, data map[string]any) (*ha.FlowResponse, error) {
+	if f.submitConfigFlowErr != nil {
+		return nil, f.submitConfigFlowErr
+	}
+	f.submittedConfig = append(f.submittedConfig, data)
+	return f.configSubmitResp, nil
+}
+
+func (f *fakeClient) AbortConfigFlow(_ context.Context, flowID string) error {
+	f.abortedFlows = append(f.abortedFlows, flowID)
+	return f.abortConfigFlowErr
+}
+
+func (f *fakeClient) ListSubentries(context.Context, string) ([]ha.Subentry, error) {
+	if f.listSubentriesErr != nil {
+		return nil, f.listSubentriesErr
+	}
+	return f.subentries, nil
+}
+
+func (f *fakeClient) StartSubentryFlow(context.Context, string, string, string) (*ha.FlowResponse, error) {
+	if f.startSubFlowErr != nil {
+		return nil, f.startSubFlowErr
+	}
+	return f.subentryFlow, nil
+}
+
+func (f *fakeClient) SubmitSubentryFlow(_ context.Context, _ string, data map[string]any) (*ha.FlowResponse, error) {
+	if f.submitSubFlowErr != nil {
+		return nil, f.submitSubFlowErr
+	}
+	f.submittedSub = append(f.submittedSub, data)
+	return f.subentrySubmitResp, nil
+}
+
+func (f *fakeClient) AbortSubentryFlow(_ context.Context, flowID string) error {
+	f.abortedFlows = append(f.abortedFlows, flowID)
+	return f.abortSubFlowErr
 }
 
 func (f *fakeClient) Close() error { return nil }
@@ -443,6 +515,181 @@ func TestSyncerEdgeAndErrorPaths(t *testing.T) {
 			su, _ := syncer.New(tc.fc, tc.cfg, syncer.WithUpdate(true), syncer.WithPrune(true))
 			if err := su.Run(ctx); !errors.Is(err, boom) {
 				t.Fatalf("expected boom error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestIntegrationsAndSubentries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Integration already exists (empty title & matching title)
+	fc1 := &fakeClient{
+		configEntries: []ha.ConfigEntry{{EntryID: "e1", Domain: "wyoming", Title: "192.168.70.4:10300"}},
+	}
+	s1, _ := syncer.New(fc1, &config.Config{
+		Integrations: []config.IntegrationConfig{
+			{Domain: "wyoming"},
+			{Domain: "wyoming", Title: "192.168.70.4:10300"},
+		},
+	})
+	if err := s1.Run(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Integration missing: dry-run then update
+	fc2 := &fakeClient{
+		configEntries:    []ha.ConfigEntry{{EntryID: "e0", Domain: "wyoming", Title: "other"}},
+		configFlow:       &ha.FlowResponse{FlowID: "f1", Type: "form"},
+		configSubmitResp: &ha.FlowResponse{FlowID: "f1", Type: "create_entry"},
+	}
+	cfgInt := &config.Config{
+		Integrations: []config.IntegrationConfig{
+			{Domain: "wyoming", Title: "192.168.70.4:10300", Data: map[string]any{"host": "192.168.70.4", "port": 10300}},
+		},
+	}
+	var out bytes.Buffer
+	sDry, _ := syncer.New(fc2, cfgInt, syncer.WithOutput(&out))
+	if err := sDry.Run(ctx); err != nil || !strings.Contains(out.String(), "+ integration wyoming (192.168.70.4:10300)") {
+		t.Fatalf("dry-run integration failed: out=%q err=%v", out.String(), err)
+	}
+	sUpd, _ := syncer.New(fc2, cfgInt, syncer.WithUpdate(true))
+	if err := sUpd.Run(ctx); err != nil || len(fc2.submittedConfig) != 1 {
+		t.Fatalf("update integration failed: submitted=%v err=%v", fc2.submittedConfig, err)
+	}
+
+	// Subentry up to date -> aborts flow
+	fc3 := &fakeClient{
+		configEntries: []ha.ConfigEntry{{EntryID: "e1", Domain: "litellm", Title: "llm.dowhaus.com"}},
+		subentries:    []ha.Subentry{{SubentryID: "s1", SubentryType: "conversation", Title: "jarvis"}},
+		subentryFlow: &ha.FlowResponse{
+			FlowID: "sf1",
+			DataSchema: []ha.FlowField{
+				{Name: "model", Default: "jarvis"},
+				{Name: "prompt", Description: &ha.FlowFieldDescription{SuggestedValue: "hi"}},
+			},
+		},
+	}
+	cfgSubSame := &config.Config{
+		Subentries: []config.SubentryConfig{{
+			Domain: "litellm", EntryTitle: "llm.dowhaus.com", Type: "conversation", Title: "jarvis",
+			Data: map[string]any{"model": "jarvis", "prompt": "hi"},
+		}},
+	}
+	sSubSame, _ := syncer.New(fc3, cfgSubSame, syncer.WithUpdate(true))
+	if err := sSubSame.Run(ctx); err != nil || len(fc3.abortedFlows) != 1 || len(fc3.submittedSub) != 0 {
+		t.Fatalf("expected no-op subentry abort: aborted=%v submitted=%v err=%v", fc3.abortedFlows, fc3.submittedSub, err)
+	}
+
+	// Subentry drifted: dry-run then update
+	fc4 := &fakeClient{
+		configEntries:      []ha.ConfigEntry{{EntryID: "e1", Domain: "litellm", Title: "llm.dowhaus.com"}},
+		subentries:         []ha.Subentry{{SubentryID: "s1", SubentryType: "conversation", Title: "jarvis"}},
+		subentryFlow:       &ha.FlowResponse{FlowID: "sf2", DataSchema: []ha.FlowField{{Name: "model", Default: "jarvis"}, {Name: "prompt", Description: &ha.FlowFieldDescription{SuggestedValue: "old"}}}},
+		subentrySubmitResp: &ha.FlowResponse{FlowID: "sf2", Type: "create_entry"},
+	}
+	cfgSubDiff := &config.Config{
+		Subentries: []config.SubentryConfig{{
+			Domain: "litellm", Type: "conversation", Title: "jarvis",
+			Data: map[string]any{"prompt": "new"},
+		}},
+	}
+	// Unmarshalable value triggers jsonValuesEqual error branch -> treated as drifted
+	cfgSubUnmarshalable := &config.Config{
+		Subentries: []config.SubentryConfig{{
+			Domain: "litellm", Type: "conversation", Title: "jarvis",
+			Data: map[string]any{"prompt": func() {}},
+		}},
+	}
+	sSubBadVal, _ := syncer.New(fc4, cfgSubUnmarshalable)
+	if err := sSubBadVal.Run(ctx); err != nil {
+		t.Fatalf("dry-run unmarshalable value failed: %v", err)
+	}
+	out.Reset()
+	sSubDry, _ := syncer.New(fc4, cfgSubDiff, syncer.WithOutput(&out))
+	if err := sSubDry.Run(ctx); err != nil || !strings.Contains(out.String(), "~ subentry litellm/jarvis: prompt") {
+		t.Fatalf("dry-run subentry failed: out=%q err=%v", out.String(), err)
+	}
+	sSubUpd, _ := syncer.New(fc4, cfgSubDiff, syncer.WithUpdate(true))
+	if err := sSubUpd.Run(ctx); err != nil || len(fc4.submittedSub) != 1 || fc4.submittedSub[0]["model"] != "jarvis" {
+		t.Fatalf("update subentry failed: submitted=%v err=%v", fc4.submittedSub, err)
+	}
+
+	// Error paths for integrations & subentries
+	boom := errors.New("boom")
+	errCases := []struct {
+		name string
+		fc   *fakeClient
+		cfg  *config.Config
+	}{
+		{
+			name: "ListConfigEntries integration",
+			fc:   &fakeClient{listEntriesErr: boom},
+			cfg:  cfgInt,
+		},
+		{
+			name: "StartConfigFlow",
+			fc:   &fakeClient{startConfigFlowErr: boom},
+			cfg:  cfgInt,
+		},
+		{
+			name: "SubmitConfigFlow",
+			fc:   &fakeClient{configFlow: &ha.FlowResponse{FlowID: "f1"}, submitConfigFlowErr: boom, abortConfigFlowErr: boom},
+			cfg:  cfgInt,
+		},
+		{
+			name: "ConfigFlow errors",
+			fc:   &fakeClient{configFlow: &ha.FlowResponse{FlowID: "f1"}, configSubmitResp: &ha.FlowResponse{FlowID: "f1", Type: "form", Errors: map[string]string{"host": "bad"}}},
+			cfg:  cfgInt,
+		},
+		{
+			name: "ListConfigEntries subentry",
+			fc:   &fakeClient{listEntriesErr: boom},
+			cfg:  cfgSubDiff,
+		},
+		{
+			name: "Missing entry",
+			fc:   &fakeClient{},
+			cfg:  cfgSubDiff,
+		},
+		{
+			name: "Missing entry by title",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "e1", Title: "other"}}},
+			cfg:  cfgSubSame,
+		},
+		{
+			name: "ListSubentries",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "e1"}}, listSubentriesErr: boom},
+			cfg:  cfgSubDiff,
+		},
+		{
+			name: "Missing subentry",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "e1"}}},
+			cfg:  cfgSubDiff,
+		},
+		{
+			name: "StartSubentryFlow",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "e1"}}, subentries: []ha.Subentry{{SubentryID: "s1", SubentryType: "conversation", Title: "jarvis"}}, startSubFlowErr: boom},
+			cfg:  cfgSubDiff,
+		},
+		{
+			name: "SubmitSubentryFlow",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "e1"}}, subentries: []ha.Subentry{{SubentryID: "s1", SubentryType: "conversation", Title: "jarvis"}}, subentryFlow: &ha.FlowResponse{FlowID: "sf"}, submitSubFlowErr: boom, abortSubFlowErr: boom},
+			cfg:  cfgSubDiff,
+		},
+		{
+			name: "SubentryFlow errors",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "e1"}}, subentries: []ha.Subentry{{SubentryID: "s1", SubentryType: "conversation", Title: "jarvis"}}, subentryFlow: &ha.FlowResponse{FlowID: "sf"}, subentrySubmitResp: &ha.FlowResponse{FlowID: "sf", Errors: map[string]string{"prompt": "bad"}}},
+			cfg:  cfgSubDiff,
+		},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			su, _ := syncer.New(tc.fc, tc.cfg, syncer.WithUpdate(true))
+			if err := su.Run(ctx); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
 	}
