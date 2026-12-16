@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/dowhaus/hasync/compare/v0.2.0...v0.3.0) (2026-12-16)
+
+
+### Features
+
+* add declarative entity/device area reconciliation ([#7](https://github.com/dowhaus/hasync/issues/7)) ([e974a87](https://github.com/dowhaus/hasync/commit/e974a87da4328911768faac8be71aa4e3a83b760))
+
 ## [0.2.0](https://github.com/dowhaus/hasync/compare/v0.1.0...v0.2.0) (2026-12-16)
 
 
