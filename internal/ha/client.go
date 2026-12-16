@@ -31,6 +31,7 @@ type Client interface {
 	UpdatePipeline(ctx context.Context, id string, p PipelineInput) (*Pipeline, error)
 	SetPreferredPipeline(ctx context.Context, id string) error
 	ListEntities(ctx context.Context) ([]EntityEntry, error)
+	GetEntity(ctx context.Context, entityID string) (*EntityEntry, error)
 	ListDevices(ctx context.Context) ([]DeviceEntry, error)
 	ExposeEntities(ctx context.Context, assistants []string, entityIDs []string, shouldExpose bool) error
 	UpdateEntityAliases(ctx context.Context, entityID string, aliases []string) error
@@ -284,6 +285,17 @@ func (c *client) ListEntities(ctx context.Context) ([]EntityEntry, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (c *client) GetEntity(ctx context.Context, entityID string) (*EntityEntry, error) {
+	var out EntityEntry
+	if err := c.call(ctx, map[string]any{
+		"type":      "config/entity_registry/get",
+		"entity_id": entityID,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (c *client) ListDevices(ctx context.Context) ([]DeviceEntry, error) {

@@ -317,12 +317,16 @@ func (s *Syncer) reconcileAliases(ctx context.Context, byID map[string]ha.Entity
 	slices.Sort(entityIDs)
 
 	for _, id := range entityIDs {
-		entry, ok := byID[id]
-		if !ok {
+		if _, ok := byID[id]; !ok {
 			if err := s.missingEntity(id, "aliases"); err != nil {
 				return err
 			}
 			continue
+		}
+		// config/entity_registry/list omits aliases; fetch the full entry.
+		entry, err := s.client.GetEntity(ctx, id)
+		if err != nil {
+			return fmt.Errorf("getting entity %s: %w", id, err)
 		}
 		cur := normalizeAliases(entry.Aliases)
 		want := normalizeAliases(s.cfg.Aliases[id])

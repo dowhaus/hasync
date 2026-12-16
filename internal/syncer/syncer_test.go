@@ -23,6 +23,7 @@ type fakeClient struct {
 	updatePipeErr error
 	setPrefErr    error
 	listEntErr    error
+	getEntErr     error
 	listDevErr    error
 	exposeErr     error
 	aliasErr      error
@@ -110,6 +111,19 @@ func (f *fakeClient) ListEntities(context.Context) ([]ha.EntityEntry, error) {
 		return nil, f.listEntErr
 	}
 	return f.entities, nil
+}
+
+func (f *fakeClient) GetEntity(_ context.Context, entityID string) (*ha.EntityEntry, error) {
+	if f.getEntErr != nil {
+		return nil, f.getEntErr
+	}
+	for i := range f.entities {
+		if f.entities[i].EntityID == entityID {
+			e := f.entities[i]
+			return &e, nil
+		}
+	}
+	return nil, errors.New("entity not found")
 }
 
 func (f *fakeClient) ExposeEntities(_ context.Context, _ []string, entityIDs []string, shouldExpose bool) error {
@@ -516,6 +530,11 @@ func TestSyncerEdgeAndErrorPaths(t *testing.T) {
 		{
 			name: "ListEntities",
 			fc:   &fakeClient{listEntErr: boom},
+			cfg:  &config.Config{Aliases: map[string][]string{"a.b": {"A"}}},
+		},
+		{
+			name: "GetEntity",
+			fc:   &fakeClient{entities: []ha.EntityEntry{{EntityID: "a.b"}}, getEntErr: boom},
 			cfg:  &config.Config{Aliases: map[string][]string{"a.b": {"A"}}},
 		},
 		{
