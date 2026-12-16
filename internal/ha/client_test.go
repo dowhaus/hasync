@@ -131,7 +131,7 @@ func TestClientWebSocketAndREST(t *testing.T) {
 					"id": id, "type": "result", "success": true,
 					"result": map[string]any{"id": req["pipeline_id"], "name": req["name"], "language": req["language"], "conversation_engine": req["conversation_engine"], "conversation_language": req["conversation_language"]},
 				})
-			case "assist_pipeline/pipeline/set_preferred", "homeassistant/expose_entity", "config/entity_registry/update":
+			case "assist_pipeline/pipeline/set_preferred", "homeassistant/expose_entity", "config/entity_registry/update", "config/device_registry/update":
 				_ = wsjson.Write(ctx, conn, map[string]any{"id": id, "type": "result", "success": true})
 			case "config_entries/get":
 				_ = wsjson.Write(ctx, conn, map[string]any{
@@ -147,6 +147,11 @@ func TestClientWebSocketAndREST(t *testing.T) {
 				_ = wsjson.Write(ctx, conn, map[string]any{
 					"id": id, "type": "result", "success": true,
 					"result": []map[string]any{{"entity_id": "light.kitchen", "platform": "hue"}},
+				})
+			case "config/device_registry/list":
+				_ = wsjson.Write(ctx, conn, map[string]any{
+					"id": id, "type": "result", "success": true,
+					"result": []map[string]any{{"id": "d1", "area_id": "kitchen"}},
 				})
 			case "config/entity_registry/remove":
 				if req["entity_id"] == "fail.me" {
@@ -197,6 +202,17 @@ func TestClientWebSocketAndREST(t *testing.T) {
 	}
 	if err := c.UpdateEntityAliases(ctx, "light.kitchen", nil); err != nil {
 		t.Fatalf("UpdateEntityAliases failed: %v", err)
+	}
+	devices, err := c.ListDevices(ctx)
+	if err != nil || len(devices) != 1 || devices[0].ID != "d1" {
+		t.Fatalf("ListDevices failed: %+v err=%v", devices, err)
+	}
+	area := "outside"
+	if err := c.UpdateEntityArea(ctx, "light.kitchen", &area); err != nil {
+		t.Fatalf("UpdateEntityArea failed: %v", err)
+	}
+	if err := c.UpdateDeviceArea(ctx, "d1", &area); err != nil {
+		t.Fatalf("UpdateDeviceArea failed: %v", err)
 	}
 	if err := c.RemoveEntity(ctx, "sensor.dead"); err != nil {
 		t.Fatalf("RemoveEntity failed: %v", err)
@@ -457,14 +473,23 @@ func TestClientErrorPaths(t *testing.T) {
 	}))
 	defer okSrv.Close()
 
-	cOK, _ := ha.NewClient(okSrv.URL, "tok")
-	if _, err := cOK.ListPipelines(ctx); err != nil {
-		t.Fatalf("unexpected error connecting: %v", err)
-	}
-	cancelCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := cOK.ListPipelines(cancelCtx); err == nil {
-		t.Fatal("expected cancelled context error on call write")
+	for range 16 {
+		cLoop, dialErr := ha.NewClient(okSrv.URL, "tok")
+		if dialErr != nil {
+			t.Fatalf("unexpected error connecting: %v", dialErr)
+		}
+		if _, err := cLoop.ListPipelines(ctx); err != nil {
+			t.Fatalf("unexpected error connecting: %v", err)
+		}
+		cancelCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := cLoop.ListPipelines(cancelCtx); err == nil {
+			t.Fatal("expected cancelled context error on call write")
+		}
+		if _, err := cLoop.ListDevices(cancelCtx); err == nil {
+			t.Fatal("expected cancelled context error on ListDevices")
+		}
+		_ = cLoop.Close()
 	}
 }
 

@@ -31,8 +31,11 @@ type Client interface {
 	UpdatePipeline(ctx context.Context, id string, p PipelineInput) (*Pipeline, error)
 	SetPreferredPipeline(ctx context.Context, id string) error
 	ListEntities(ctx context.Context) ([]EntityEntry, error)
+	ListDevices(ctx context.Context) ([]DeviceEntry, error)
 	ExposeEntities(ctx context.Context, assistants []string, entityIDs []string, shouldExpose bool) error
 	UpdateEntityAliases(ctx context.Context, entityID string, aliases []string) error
+	UpdateEntityArea(ctx context.Context, entityID string, areaID *string) error
+	UpdateDeviceArea(ctx context.Context, deviceID string, areaID *string) error
 	RemoveEntity(ctx context.Context, entityID string) error
 	ListStates(ctx context.Context) ([]EntityState, error)
 	ListConfigEntries(ctx context.Context, domain string) ([]ConfigEntry, error)
@@ -126,7 +129,15 @@ type EntityEntry struct {
 	EntityID string         `json:"entity_id"`
 	Platform string         `json:"platform"`
 	Aliases  []string       `json:"aliases"`
+	AreaID   *string        `json:"area_id,omitempty"`
+	DeviceID *string        `json:"device_id,omitempty"`
 	Options  *EntityOptions `json:"options,omitempty"`
+}
+
+// DeviceEntry represents an entry from config/device_registry/list.
+type DeviceEntry struct {
+	ID     string  `json:"id"`
+	AreaID *string `json:"area_id,omitempty"`
 }
 
 // EntityOptions holds domain-specific entity registry options.
@@ -275,6 +286,14 @@ func (c *client) ListEntities(ctx context.Context) ([]EntityEntry, error) {
 	return out, nil
 }
 
+func (c *client) ListDevices(ctx context.Context) ([]DeviceEntry, error) {
+	var out []DeviceEntry
+	if err := c.call(ctx, map[string]any{"type": "config/device_registry/list"}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *client) ExposeEntities(ctx context.Context, assistants []string, entityIDs []string, shouldExpose bool) error {
 	return c.call(ctx, map[string]any{
 		"type":          "homeassistant/expose_entity",
@@ -292,6 +311,22 @@ func (c *client) UpdateEntityAliases(ctx context.Context, entityID string, alias
 		"type":      "config/entity_registry/update",
 		"entity_id": entityID,
 		"aliases":   aliases,
+	}, nil)
+}
+
+func (c *client) UpdateEntityArea(ctx context.Context, entityID string, areaID *string) error {
+	return c.call(ctx, map[string]any{
+		"type":      "config/entity_registry/update",
+		"entity_id": entityID,
+		"area_id":   areaID,
+	}, nil)
+}
+
+func (c *client) UpdateDeviceArea(ctx context.Context, deviceID string, areaID *string) error {
+	return c.call(ctx, map[string]any{
+		"type":      "config/device_registry/update",
+		"device_id": deviceID,
+		"area_id":   areaID,
 	}, nil)
 }
 

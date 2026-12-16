@@ -25,6 +25,7 @@ type Config struct {
 	Assist         *AssistConfig       `json:"assist,omitempty" yaml:"assist,omitempty"`
 	Expose         *ExposeConfig       `json:"expose,omitempty" yaml:"expose,omitempty"`
 	Aliases        map[string][]string `json:"aliases,omitempty" yaml:"aliases,omitempty"`
+	Areas          map[string]string   `json:"areas,omitempty" yaml:"areas,omitempty"`
 	Cleanup        *CleanupConfig      `json:"cleanup,omitempty" yaml:"cleanup,omitempty"`
 }
 
@@ -114,7 +115,7 @@ func LoadFile(path string) (*Config, error) {
 }
 
 func hasManifestKeys(appCfg *appconf.Config) bool {
-	for _, key := range []string{"integrations", "subentries", "assist", "expose", "aliases", "cleanup"} {
+	for _, key := range []string{"integrations", "subentries", "assist", "expose", "aliases", "areas", "cleanup"} {
 		if raw, ok := appCfg.Get(key); ok && raw != nil {
 			return true
 		}
@@ -145,6 +146,9 @@ func FromAppConf(appCfg *appconf.Config) (*Config, error) {
 	}
 	if err := decodeField(appCfg, "aliases", &cfg.Aliases); err != nil {
 		return nil, fmt.Errorf("parsing aliases: %w", err)
+	}
+	if err := decodeField(appCfg, "areas", &cfg.Areas); err != nil {
+		return nil, fmt.Errorf("parsing areas: %w", err)
 	}
 	if err := decodeField(appCfg, "cleanup", &cfg.Cleanup); err != nil {
 		return nil, fmt.Errorf("parsing cleanup: %w", err)

@@ -104,6 +104,7 @@ func (s *Syncer) Run(ctx context.Context) error {
 
 	needsEntities := (s.cfg.Expose != nil && len(s.cfg.Expose.Entities) > 0) ||
 		len(s.cfg.Aliases) > 0 ||
+		len(s.cfg.Areas) > 0 ||
 		(s.prune && s.cfg.Cleanup != nil && s.cfg.Cleanup.Restored != nil)
 	if !needsEntities {
 		return nil
@@ -125,6 +126,11 @@ func (s *Syncer) Run(ctx context.Context) error {
 	}
 	if len(s.cfg.Aliases) > 0 {
 		if err := s.reconcileAliases(ctx, byID); err != nil {
+			return err
+		}
+	}
+	if len(s.cfg.Areas) > 0 {
+		if err := s.reconcileAreas(ctx, byID); err != nil {
 			return err
 		}
 	}
@@ -337,6 +343,79 @@ func (s *Syncer) reconcileAliases(ctx context.Context, byID map[string]ha.Entity
 		}
 	}
 	return nil
+}
+
+func (s *Syncer) reconcileAreas(ctx context.Context, byID map[string]ha.EntityEntry) error {
+	devices, err := s.client.ListDevices(ctx)
+	if err != nil {
+		return fmt.Errorf("listing device registry: %w", err)
+	}
+	deviceAreas := make(map[string]string, len(devices))
+	for _, d := range devices {
+		if d.AreaID != nil {
+			deviceAreas[d.ID] = strings.TrimSpace(*d.AreaID)
+		}
+	}
+
+	entityIDs := make([]string, 0, len(s.cfg.Areas))
+	for id := range s.cfg.Areas {
+		entityIDs = append(entityIDs, id)
+	}
+	slices.Sort(entityIDs)
+
+	for _, id := range entityIDs {
+		entry, ok := byID[id]
+		if !ok {
+			if err := s.missingEntity(id, "areas"); err != nil {
+				return err
+			}
+			continue
+		}
+		cur := effectiveArea(entry, deviceAreas)
+		want := strings.TrimSpace(s.cfg.Areas[id])
+		if cur == want {
+			slog.Debug("entity area in sync", "entity_id", id, "area_id", want)
+			continue
+		}
+		s.incCounter("drift", 1)
+		s.printf("~ area %s: %q -> %q\n", id, cur, want)
+		if s.update {
+			if err := s.applyArea(ctx, id, entry.DeviceID, want); err != nil {
+				return fmt.Errorf("updating area for %s: %w", id, err)
+			}
+			s.incCounter("updated", 1)
+			slog.Info("updated entity area", "entity_id", id, "area_id", want)
+		} else {
+			slog.Info("would update entity area", "entity_id", id, "area_id", want)
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) applyArea(ctx context.Context, entityID string, deviceID *string, want string) error {
+	var areaPtr *string
+	if want != "" {
+		areaPtr = &want
+	}
+	err := s.client.UpdateEntityArea(ctx, entityID, areaPtr)
+	if err == nil {
+		return nil
+	}
+	if deviceID != nil && *deviceID != "" {
+		slog.Debug("entity area update failed, falling back to device area", "entity_id", entityID, "device_id", *deviceID, "err", err)
+		return s.client.UpdateDeviceArea(ctx, *deviceID, areaPtr)
+	}
+	return err
+}
+
+func effectiveArea(entry ha.EntityEntry, deviceAreas map[string]string) string {
+	if entry.AreaID != nil && strings.TrimSpace(*entry.AreaID) != "" {
+		return strings.TrimSpace(*entry.AreaID)
+	}
+	if entry.DeviceID != nil {
+		return deviceAreas[*entry.DeviceID]
+	}
+	return ""
 }
 
 func (s *Syncer) reconcileCleanup(ctx context.Context, byID map[string]ha.EntityEntry) error {

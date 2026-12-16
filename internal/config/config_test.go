@@ -119,6 +119,10 @@ func TestFromAppConfErrors(t *testing.T) {
 			setup: func(c *appconf.Config) { c.Set("aliases", "not-a-map", appconf.SourceFile) },
 		},
 		{
+			name:  "bad areas type",
+			setup: func(c *appconf.Config) { c.Set("areas", "not-a-map", appconf.SourceFile) },
+		},
+		{
 			name:  "bad cleanup type",
 			setup: func(c *appconf.Config) { c.Set("cleanup", "not-an-object", appconf.SourceFile) },
 		},
