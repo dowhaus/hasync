@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/dowhaus/hasync/compare/v0.3.1...v0.3.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **smtp:** search /config/gofig/secrets and /config/gofig for smtp_config.json ([#11](https://github.com/dowhaus/hasync/issues/11)) ([0e5312d](https://github.com/dowhaus/hasync/commit/0e5312dcab0472b8df2db0c0be53d766363d7a4a))
+
 ## [0.3.1](https://github.com/dowhaus/hasync/compare/v0.3.0...v0.3.1) (2026-12-16)
 
 
