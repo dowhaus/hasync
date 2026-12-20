@@ -11,7 +11,13 @@ func main() {
 		"hasync",
 		"Declaratively reconcile Home Assistant .storage settings via live WebSocket/REST API",
 		apprun.WithAutoDotEnv(true),
-		apprun.WithSummaryMailer(apprun.NewSMTPMailerFromConfig("hasync", "/etc/gofig/secrets", "/etc/gofig")),
+		apprun.WithSummaryMailer(apprun.NewSMTPMailerFromConfig(
+			"hasync",
+			"/config/gofig/secrets",
+			"/config/gofig",
+			"/etc/gofig/secrets",
+			"/etc/gofig",
+		)),
 	)
 	myApp.Run()
 }
