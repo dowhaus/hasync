@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/dowhaus/hasync/compare/v0.3.2...v0.3.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/coder/websocket to v1.8.17 ([#13](https://github.com/dowhaus/hasync/issues/13)) ([91db4cc](https://github.com/dowhaus/hasync/commit/91db4cc4f233b2f245df1c1cc6672be352caa071))
+
 ## [0.3.2](https://github.com/dowhaus/hasync/compare/v0.3.1...v0.3.2) (2026-12-20)
 
 
