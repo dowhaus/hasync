@@ -169,8 +169,10 @@ func (s *Syncer) reconcileAssist(ctx context.Context) error {
 				byName[created.Name] = *created
 				byID[created.ID] = *created
 				s.incCounter("created", 1)
+				s.addSummaryLine("created pipeline %q (language=%s, conversation_engine=%s)", want.Name, input.Language, input.ConversationEngine)
 				slog.Info("created assist pipeline", "name", want.Name, "id", created.ID)
 			} else {
+				s.addSummaryLine("drift pipeline %q (missing)", want.Name)
 				slog.Info("would create assist pipeline", "name", want.Name)
 			}
 			continue
@@ -194,8 +196,10 @@ func (s *Syncer) reconcileAssist(ctx context.Context) error {
 			byName[updated.Name] = *updated
 			byID[updated.ID] = *updated
 			s.incCounter("updated", 1)
+			s.addSummaryLine("updated pipeline %q (%s)", want.Name, strings.Join(diffs, "; "))
 			slog.Info("updated assist pipeline", "name", want.Name, "id", live.ID, "changes", len(diffs))
 		} else {
+			s.addSummaryLine("drift pipeline %q (%s)", want.Name, strings.Join(diffs, "; "))
 			slog.Info("would update assist pipeline", "name", want.Name, "id", live.ID, "changes", len(diffs))
 		}
 	}
@@ -220,6 +224,7 @@ func (s *Syncer) reconcilePreferredPipeline(ctx context.Context, currentID, want
 			if p.Name == want && !s.update {
 				s.incCounter("drift", 1)
 				s.printf("~ preferred_pipeline: %q -> %q (pending creation)\n", currentID, want)
+				s.addSummaryLine("drift preferred_pipeline (%q -> %q, pending creation)", currentID, want)
 				slog.Info("would set preferred assist pipeline", "name", want)
 				return nil
 			}
@@ -243,8 +248,10 @@ func (s *Syncer) reconcilePreferredPipeline(ctx context.Context, currentID, want
 			return fmt.Errorf("setting preferred pipeline %q: %w", want, err)
 		}
 		s.incCounter("updated", 1)
+		s.addSummaryLine("updated preferred_pipeline (%q -> %q)", currentLabel, want)
 		slog.Info("set preferred assist pipeline", "name", want, "id", targetID)
 	} else {
+		s.addSummaryLine("drift preferred_pipeline (%q -> %q)", currentLabel, want)
 		slog.Info("would set preferred assist pipeline", "name", want, "id", targetID)
 	}
 	return nil
@@ -280,6 +287,11 @@ func (s *Syncer) reconcileExpose(ctx context.Context, byID map[string]ha.EntityE
 		}
 		s.incCounter("drift", 1)
 		s.printf("~ expose %s: %s -> %t\n", id, curStr, want)
+		if s.update {
+			s.addSummaryLine("updated expose %s (%s -> %t)", id, curStr, want)
+		} else {
+			s.addSummaryLine("drift expose %s (%s -> %t)", id, curStr, want)
+		}
 		if want {
 			toExpose = append(toExpose, id)
 		} else {
@@ -341,8 +353,10 @@ func (s *Syncer) reconcileAliases(ctx context.Context, byID map[string]ha.Entity
 				return fmt.Errorf("updating aliases for %s: %w", id, err)
 			}
 			s.incCounter("updated", 1)
+			s.addSummaryLine("updated aliases %s (%v -> %v)", id, cur, want)
 			slog.Info("updated entity aliases", "entity_id", id, "aliases", want)
 		} else {
+			s.addSummaryLine("drift aliases %s (%v -> %v)", id, cur, want)
 			slog.Info("would update entity aliases", "entity_id", id, "aliases", want)
 		}
 	}
@@ -388,8 +402,10 @@ func (s *Syncer) reconcileAreas(ctx context.Context, byID map[string]ha.EntityEn
 				return fmt.Errorf("updating area for %s: %w", id, err)
 			}
 			s.incCounter("updated", 1)
+			s.addSummaryLine("updated area %s (%q -> %q)", id, cur, want)
 			slog.Info("updated entity area", "entity_id", id, "area_id", want)
 		} else {
+			s.addSummaryLine("drift area %s (%q -> %q)", id, cur, want)
 			slog.Info("would update entity area", "entity_id", id, "area_id", want)
 		}
 	}
@@ -459,8 +475,10 @@ func (s *Syncer) reconcileCleanup(ctx context.Context, byID map[string]ha.Entity
 				return fmt.Errorf("removing restored entity %s: %w", entry.EntityID, err)
 			}
 			s.incCounter("deleted", 1)
+			s.addSummaryLine("deleted restored entity %s (platform=%s)", entry.EntityID, entry.Platform)
 			slog.Info("removed restored entity", "entity_id", entry.EntityID, "platform", entry.Platform)
 		} else {
+			s.addSummaryLine("drift restored entity %s (platform=%s)", entry.EntityID, entry.Platform)
 			slog.Info("would remove restored entity", "entity_id", entry.EntityID, "platform", entry.Platform)
 		}
 	}
@@ -501,6 +519,12 @@ func (s *Syncer) printf(format string, args ...any) {
 func (s *Syncer) incCounter(name string, delta int) {
 	if s.summary != nil {
 		s.summary.AddCounter(name, int64(delta))
+	}
+}
+
+func (s *Syncer) addSummaryLine(format string, args ...any) {
+	if s.summary != nil {
+		s.summary.AddLinef(format, args...)
 	}
 }
 
@@ -613,6 +637,7 @@ func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 		s.incCounter("drift", 1)
 		s.printf("+ integration %s\n", label)
 		if !s.update {
+			s.addSummaryLine("drift integration %s (missing)", label)
 			slog.Info("would add integration", "domain", ic.Domain, "title", ic.Title)
 			continue
 		}
@@ -633,6 +658,7 @@ func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 			return fmt.Errorf("config flow for %s did not create entry (type=%q, errors=%v)", ic.Domain, res.Type, res.Errors)
 		}
 		s.incCounter("created", 1)
+		s.addSummaryLine("created integration %s", label)
 		slog.Info("added integration", "domain", ic.Domain, "title", ic.Title)
 	}
 	return nil
@@ -691,6 +717,7 @@ func (s *Syncer) reconcileSubentries(ctx context.Context) error {
 		s.printf("~ subentry %s/%s: %s\n", sc.Domain, sc.Title, strings.Join(changedKeys, ", "))
 		if !s.update {
 			s.abortSubentryFlowBestEffort(ctx, flow.FlowID)
+			s.addSummaryLine("drift subentry %s/%s (%s)", sc.Domain, sc.Title, strings.Join(changedKeys, ", "))
 			slog.Info("would update subentry", "domain", sc.Domain, "title", sc.Title, "keys", changedKeys)
 			continue
 		}
@@ -707,6 +734,7 @@ func (s *Syncer) reconcileSubentries(ctx context.Context) error {
 			return fmt.Errorf("subentry flow for %s/%s returned errors: %v", sc.Domain, sc.Title, res.Errors)
 		}
 		s.incCounter("updated", 1)
+		s.addSummaryLine("updated subentry %s/%s (%s)", sc.Domain, sc.Title, strings.Join(changedKeys, ", "))
 		slog.Info("updated subentry", "domain", sc.Domain, "title", sc.Title, "keys", changedKeys)
 	}
 	return nil

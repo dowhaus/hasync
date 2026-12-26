@@ -418,6 +418,20 @@ func TestDryRunAndApply(t *testing.T) {
 	if len(applyClient.removed) != 2 {
 		t.Fatalf("expected 2 removed entities, got %+v", applyClient.removed)
 	}
+	lines := strings.Join(sum.Snapshot().Lines, "\n")
+	for _, want := range []string{
+		`created pipeline "Jarvis"`,
+		`updated pipeline "Existing"`,
+		`updated preferred_pipeline ("Existing" -> "Jarvis")`,
+		`updated expose light.kitchen (<unset> -> true)`,
+		`updated expose sensor.sun (true -> false)`,
+		`updated aliases light.kitchen ([Old] -> [Kitchen Main Light])`,
+		`deleted restored entity assist_satellite.dead (platform=wyoming)`,
+	} {
+		if !strings.Contains(lines, want) {
+			t.Fatalf("expected %q in summary lines:\n%s", want, lines)
+		}
+	}
 	snap := sum.Snapshot()
 	if snap.Counters["created"] != 1 || snap.Counters["updated"] != 5 || snap.Counters["deleted"] != 2 {
 		t.Fatalf("unexpected summary counters: %+v", snap.Counters)
