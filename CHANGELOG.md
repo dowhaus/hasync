@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/dowhaus/hasync/compare/v0.3.3...v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **syncer:** record itemized drift and change lines in run summary ([#15](https://github.com/dowhaus/hasync/issues/15)) ([5e2a628](https://github.com/dowhaus/hasync/commit/5e2a628b64ee22aae2ffdb6a2164ee22353c7d04))
+
 ## [0.3.3](https://github.com/dowhaus/hasync/compare/v0.3.2...v0.3.3) (2026-12-20)
 
 
