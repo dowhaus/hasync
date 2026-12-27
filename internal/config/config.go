@@ -18,15 +18,23 @@ const defaultTimeoutSeconds = 15
 
 // Config holds the declarative Home Assistant reconciliation manifest.
 type Config struct {
-	URL            string              `json:"url,omitempty" yaml:"url,omitempty"`
-	TimeoutSeconds int                 `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
-	Integrations   []IntegrationConfig `json:"integrations,omitempty" yaml:"integrations,omitempty"`
-	Subentries     []SubentryConfig    `json:"subentries,omitempty" yaml:"subentries,omitempty"`
-	Assist         *AssistConfig       `json:"assist,omitempty" yaml:"assist,omitempty"`
-	Expose         *ExposeConfig       `json:"expose,omitempty" yaml:"expose,omitempty"`
-	Aliases        map[string][]string `json:"aliases,omitempty" yaml:"aliases,omitempty"`
-	Areas          map[string]string   `json:"areas,omitempty" yaml:"areas,omitempty"`
-	Cleanup        *CleanupConfig      `json:"cleanup,omitempty" yaml:"cleanup,omitempty"`
+	URL             string              `json:"url,omitempty" yaml:"url,omitempty"`
+	TimeoutSeconds  int                 `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	Integrations    []IntegrationConfig `json:"integrations,omitempty" yaml:"integrations,omitempty"`
+	Ignore          []IgnoreFlowConfig  `json:"ignore,omitempty" yaml:"ignore,omitempty"`
+	ReportUnmanaged bool                `json:"report_unmanaged,omitempty" yaml:"report_unmanaged,omitempty"`
+	Subentries      []SubentryConfig    `json:"subentries,omitempty" yaml:"subentries,omitempty"`
+	Assist          *AssistConfig       `json:"assist,omitempty" yaml:"assist,omitempty"`
+	Expose          *ExposeConfig       `json:"expose,omitempty" yaml:"expose,omitempty"`
+	Aliases         map[string][]string `json:"aliases,omitempty" yaml:"aliases,omitempty"`
+	Areas           map[string]string   `json:"areas,omitempty" yaml:"areas,omitempty"`
+	Cleanup         *CleanupConfig      `json:"cleanup,omitempty" yaml:"cleanup,omitempty"`
+}
+
+// IgnoreFlowConfig ignores discovered Home Assistant config flows matching Domain and optional Title.
+type IgnoreFlowConfig struct {
+	Domain string `json:"domain" yaml:"domain"`
+	Title  string `json:"title,omitempty" yaml:"title,omitempty"`
 }
 
 // IntegrationConfig ensures a Home Assistant config entry exists via Config Flow.
@@ -117,7 +125,7 @@ func LoadFile(path string) (*Config, error) {
 }
 
 func hasManifestKeys(appCfg *appconf.Config) bool {
-	for _, key := range []string{"integrations", "subentries", "assist", "expose", "aliases", "areas", "cleanup"} {
+	for _, key := range []string{"integrations", "ignore", "report_unmanaged", "subentries", "assist", "expose", "aliases", "areas", "cleanup"} {
 		if raw, ok := appCfg.Get(key); ok && raw != nil {
 			return true
 		}
@@ -131,11 +139,15 @@ func FromAppConf(appCfg *appconf.Config) (*Config, error) {
 		return nil, errors.New("appconf config is required")
 	}
 	cfg := Config{
-		URL:            strings.TrimSpace(appCfg.GetString("url")),
-		TimeoutSeconds: appCfg.GetInt("timeout_seconds"),
+		URL:             strings.TrimSpace(appCfg.GetString("url")),
+		TimeoutSeconds:  appCfg.GetInt("timeout_seconds"),
+		ReportUnmanaged: appCfg.GetBool("report_unmanaged"),
 	}
 	if err := decodeField(appCfg, "integrations", &cfg.Integrations); err != nil {
 		return nil, fmt.Errorf("parsing integrations: %w", err)
+	}
+	if err := decodeField(appCfg, "ignore", &cfg.Ignore); err != nil {
+		return nil, fmt.Errorf("parsing ignore: %w", err)
 	}
 	if err := decodeField(appCfg, "subentries", &cfg.Subentries); err != nil {
 		return nil, fmt.Errorf("parsing subentries: %w", err)
@@ -196,6 +208,11 @@ func (c *Config) validate() error {
 			if strings.TrimSpace(stepID) == "" {
 				return fmt.Errorf("integrations[%d].steps: empty step_id is not allowed", i)
 			}
+		}
+	}
+	for i, ig := range c.Ignore {
+		if strings.TrimSpace(ig.Domain) == "" {
+			return fmt.Errorf("ignore[%d]: domain is required", i)
 		}
 	}
 	for i, sc := range c.Subentries {

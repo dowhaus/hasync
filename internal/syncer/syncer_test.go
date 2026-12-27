@@ -33,6 +33,7 @@ type fakeClient struct {
 	listStateErr  error
 
 	configEntries       []ha.ConfigEntry
+	flowProgress        []ha.FlowProgress
 	subentries          []ha.Subentry
 	configFlow          *ha.FlowResponse
 	configGetResp       *ha.FlowResponse
@@ -41,6 +42,8 @@ type fakeClient struct {
 	subentryFlow        *ha.FlowResponse
 	subentrySubmitResp  *ha.FlowResponse
 	listEntriesErr      error
+	listFlowProgressErr error
+	ignoreFlowErr       error
 	startConfigFlowErr  error
 	getConfigFlowErr    error
 	submitConfigFlowErr error
@@ -59,6 +62,7 @@ type fakeClient struct {
 	entityAreas     map[string]*string
 	deviceAreas     map[string]*string
 	removed         []string
+	ignoredFlows    []string
 	submittedConfig []map[string]any
 	submittedSub    []map[string]any
 	abortedFlows    []string
@@ -201,6 +205,21 @@ func (f *fakeClient) ListConfigEntries(context.Context, string) ([]ha.ConfigEntr
 		return nil, f.listEntriesErr
 	}
 	return f.configEntries, nil
+}
+
+func (f *fakeClient) ListConfigFlowProgress(context.Context) ([]ha.FlowProgress, error) {
+	if f.listFlowProgressErr != nil {
+		return nil, f.listFlowProgressErr
+	}
+	return f.flowProgress, nil
+}
+
+func (f *fakeClient) IgnoreConfigFlow(_ context.Context, flowID, _ string) error {
+	if f.ignoreFlowErr != nil {
+		return f.ignoreFlowErr
+	}
+	f.ignoredFlows = append(f.ignoredFlows, flowID)
+	return nil
 }
 
 func (f *fakeClient) StartConfigFlow(context.Context, string) (*ha.FlowResponse, error) {
@@ -1087,5 +1106,85 @@ func TestReconcileAreas(t *testing.T) {
 		return su.Run(ctx)
 	}(); err == nil {
 		t.Fatal("expected entityAreaErr when no deviceID")
+	}
+}
+
+func TestReconcileDiscovery(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	flows := []ha.FlowProgress{
+		{FlowID: "f-ign", Handler: "enphase_envoy", Context: ha.FlowContext{Source: "zeroconf", TitlePlaceholders: map[string]string{"name": "Envoy 123"}}},
+		{FlowID: "f-new", Handler: "cast", Context: ha.FlowContext{Source: "zeroconf"}},
+	}
+	entries := []ha.ConfigEntry{
+		{EntryID: "e-sys", Domain: "analytics", Source: "system", State: "loaded"},
+		{EntryID: "e-ign", Domain: "dlna_dmr", Source: "ignore", State: "loaded"},
+		{EntryID: "e-mng", Domain: "mealie", Title: "Mealie", Source: "user", State: "loaded"},
+		{EntryID: "e-ign-rule", Domain: "enphase_envoy", Title: "Envoy 123", Source: "zeroconf", State: "setup_in_progress"},
+		{EntryID: "e-unmng", Domain: "apple_tv", Title: "Family Room", Source: "zeroconf", State: "setup_in_progress"},
+	}
+	cfg := &config.Config{
+		Integrations:    []config.IntegrationConfig{{Domain: "mealie", Title: "Mealie"}},
+		Ignore:          []config.IgnoreFlowConfig{{Domain: "other"}, {Domain: "enphase_envoy", Title: "Envoy 123"}},
+		ReportUnmanaged: true,
+	}
+
+	// Dry-run reports ignore drift, discovered, and unmanaged without mutating
+	fcDry := &fakeClient{flowProgress: flows, configEntries: entries}
+	var outDry bytes.Buffer
+	sumDry := runSummary(t)
+	sDry, err := syncer.New(fcDry, cfg, syncer.WithDiff(true), syncer.WithOutput(&outDry), syncer.WithSummary(sumDry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sDry.Run(ctx); err != nil {
+		t.Fatalf("dry-run failed: %v", err)
+	}
+	gotDry := outDry.String()
+	if !strings.Contains(gotDry, "x ignore discovery enphase_envoy (Envoy 123)") ||
+		!strings.Contains(gotDry, "? discovered cast (source=zeroconf)") ||
+		!strings.Contains(gotDry, "? unmanaged integration apple_tv (Family Room)") ||
+		strings.Contains(gotDry, "unmanaged integration mealie") ||
+		len(fcDry.ignoredFlows) != 0 {
+		t.Fatalf("unexpected dry-run output=%q ignored=%v", gotDry, fcDry.ignoredFlows)
+	}
+
+	// Update ignores matching flow
+	fcUpd := &fakeClient{flowProgress: flows, configEntries: entries}
+	sUpd, _ := syncer.New(fcUpd, cfg, syncer.WithUpdate(true))
+	if err := sUpd.Run(ctx); err != nil {
+		t.Fatalf("update failed: %v", err)
+	}
+	if len(fcUpd.ignoredFlows) != 1 || fcUpd.ignoredFlows[0] != "f-ign" {
+		t.Fatalf("expected [f-ign] ignored, got %v", fcUpd.ignoredFlows)
+	}
+
+	// Ignore-only config skips unmanaged entry listing
+	fcOnly := &fakeClient{flowProgress: flows, listEntriesErr: errors.New("should not be called")}
+	sOnly, _ := syncer.New(fcOnly, &config.Config{Ignore: []config.IgnoreFlowConfig{{Domain: "enphase_envoy"}}}, syncer.WithUpdate(true))
+	if err := sOnly.Run(ctx); err != nil {
+		t.Fatalf("ignore-only run failed: %v", err)
+	}
+
+	// Error paths
+	errCfg := &config.Config{Ignore: cfg.Ignore, ReportUnmanaged: true}
+	if err := func() error {
+		s, _ := syncer.New(&fakeClient{listFlowProgressErr: errors.New("flow boom")}, errCfg)
+		return s.Run(ctx)
+	}(); err == nil {
+		t.Fatal("expected listFlowProgressErr")
+	}
+	if err := func() error {
+		s, _ := syncer.New(&fakeClient{flowProgress: flows, ignoreFlowErr: errors.New("ignore boom")}, errCfg, syncer.WithUpdate(true))
+		return s.Run(ctx)
+	}(); err == nil {
+		t.Fatal("expected ignoreFlowErr")
+	}
+	if err := func() error {
+		s, _ := syncer.New(&fakeClient{flowProgress: flows, listEntriesErr: errors.New("entries boom")}, errCfg, syncer.WithUpdate(true))
+		return s.Run(ctx)
+	}(); err == nil {
+		t.Fatal("expected listEntriesErr")
 	}
 }

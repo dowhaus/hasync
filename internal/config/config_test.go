@@ -415,3 +415,31 @@ func TestExpandConfigEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestIgnoreAndReportUnmanaged(t *testing.T) {
+	t.Parallel()
+	appCfg := appconf.New()
+	appCfg.Set("report_unmanaged", true, appconf.SourceFile)
+	appCfg.Set("ignore", []map[string]any{
+		{"domain": "enphase_envoy", "title": "Envoy 123"},
+	}, appconf.SourceFile)
+	cfg, err := config.FromAppConf(appCfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.ReportUnmanaged || len(cfg.Ignore) != 1 || cfg.Ignore[0].Domain != "enphase_envoy" {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+
+	badDecode := appconf.New()
+	badDecode.Set("ignore", "not-a-slice", appconf.SourceFile)
+	if _, err := config.FromAppConf(badDecode); err == nil {
+		t.Fatal("expected error for invalid ignore type")
+	}
+
+	badDomain := appconf.New()
+	badDomain.Set("ignore", []map[string]any{{"title": "missing-domain"}}, appconf.SourceFile)
+	if _, err := config.FromAppConf(badDomain); err == nil {
+		t.Fatal("expected error for empty ignore domain")
+	}
+}

@@ -83,11 +83,17 @@ func New(client ha.Client, cfg *config.Config, opts ...Option) (*Syncer, error) 
 	return s, nil
 }
 
-// Run reconciles Assist pipelines, conversation exposures, entity aliases,
-// and (when prune is enabled) dead restored entities.
+// Run reconciles integrations, discovered flow ignores, subentries, Assist
+// pipelines, conversation exposures, entity aliases, areas, and (when prune is
+// enabled) dead restored entities.
 func (s *Syncer) Run(ctx context.Context) error {
 	if len(s.cfg.Integrations) > 0 {
 		if err := s.reconcileIntegrations(ctx); err != nil {
+			return err
+		}
+	}
+	if len(s.cfg.Ignore) > 0 || s.cfg.ReportUnmanaged {
+		if err := s.reconcileDiscovery(ctx); err != nil {
 			return err
 		}
 	}
@@ -797,6 +803,90 @@ func (s *Syncer) abortConfigFlowBestEffort(ctx context.Context, flowID string) {
 	if err := s.client.AbortConfigFlow(ctx, flowID); err != nil {
 		slog.Debug("aborting config flow", "flow_id", flowID, "err", err)
 	}
+}
+
+func (s *Syncer) reconcileDiscovery(ctx context.Context) error {
+	flows, err := s.client.ListConfigFlowProgress(ctx)
+	if err != nil {
+		return fmt.Errorf("listing discovered config flows: %w", err)
+	}
+	for _, flow := range flows {
+		title := flow.Title()
+		label := formatEntryLabel(flow.Handler, title)
+		if matchesIgnoreRule(s.cfg.Ignore, flow.Handler, title) {
+			s.incCounter("drift", 1)
+			s.printf("x ignore discovery %s\n", label)
+			if s.update {
+				if err := s.client.IgnoreConfigFlow(ctx, flow.FlowID, title); err != nil {
+					return fmt.Errorf("ignoring discovered flow %s (%s): %w", label, flow.FlowID, err)
+				}
+				s.incCounter("ignored", 1)
+				s.addSummaryLine("ignored discovery %s", label)
+				slog.Info("ignored discovered flow", "domain", flow.Handler, "title", title, "flow_id", flow.FlowID)
+			} else {
+				s.addSummaryLine("drift discovery %s (should ignore)", label)
+				slog.Info("would ignore discovered flow", "domain", flow.Handler, "title", title, "flow_id", flow.FlowID)
+			}
+			continue
+		}
+		if s.cfg.ReportUnmanaged {
+			s.incCounter("discovered", 1)
+			s.printf("? discovered %s (source=%s)\n", label, flow.Context.Source)
+			s.addSummaryLine("discovered %s (source=%s)", label, flow.Context.Source)
+		}
+	}
+
+	if !s.cfg.ReportUnmanaged {
+		return nil
+	}
+	entries, err := s.client.ListConfigEntries(ctx, "")
+	if err != nil {
+		return fmt.Errorf("listing config entries for unmanaged report: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.Source == "system" || entry.Source == "ignore" {
+			continue
+		}
+		if isManagedIntegration(s.cfg.Integrations, entry) || matchesIgnoreRule(s.cfg.Ignore, entry.Domain, entry.Title) {
+			continue
+		}
+		label := formatEntryLabel(entry.Domain, entry.Title)
+		s.incCounter("unmanaged", 1)
+		s.printf("? unmanaged integration %s (source=%s, state=%s)\n", label, entry.Source, entry.State)
+		s.addSummaryLine("unmanaged integration %s (source=%s, state=%s)", label, entry.Source, entry.State)
+	}
+	return nil
+}
+
+func formatEntryLabel(domain, title string) string {
+	if title == "" {
+		return domain
+	}
+	return fmt.Sprintf("%s (%s)", domain, title)
+}
+
+func matchesIgnoreRule(rules []config.IgnoreFlowConfig, domain, title string) bool {
+	for _, r := range rules {
+		if r.Domain != domain {
+			continue
+		}
+		if r.Title == "" || r.Title == title {
+			return true
+		}
+	}
+	return false
+}
+
+func isManagedIntegration(integrations []config.IntegrationConfig, entry ha.ConfigEntry) bool {
+	for _, ic := range integrations {
+		if ic.Domain != entry.Domain {
+			continue
+		}
+		if ic.Title == "" || ic.Title == entry.Title {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Syncer) reconcileSubentries(ctx context.Context) error {
