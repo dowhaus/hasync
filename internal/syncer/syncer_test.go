@@ -207,6 +207,13 @@ func (f *fakeClient) StartConfigFlow(context.Context, string) (*ha.FlowResponse,
 	return f.configFlow, nil
 }
 
+func (f *fakeClient) StartReconfigureFlow(context.Context, string, string) (*ha.FlowResponse, error) {
+	if f.startConfigFlowErr != nil {
+		return nil, f.startConfigFlowErr
+	}
+	return f.configFlow, nil
+}
+
 func (f *fakeClient) SubmitConfigFlow(_ context.Context, _ string, data map[string]any) (*ha.FlowResponse, error) {
 	if f.submitConfigFlowErr != nil {
 		return nil, f.submitConfigFlowErr
@@ -625,6 +632,72 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 	sUpd, _ := syncer.New(fc2, cfgInt, syncer.WithUpdate(true))
 	if err := sUpd.Run(ctx); err != nil || len(fc2.submittedConfig) != 1 {
 		t.Fatalf("update integration failed: submitted=%v err=%v", fc2.submittedConfig, err)
+	}
+
+	// Integration reconfigure: up to date -> aborts flow
+	cfgRecSame := &config.Config{
+		Integrations: []config.IntegrationConfig{{
+			Domain: "mealie", Title: "Mealie", Reconfigure: true,
+			Data: map[string]any{"url": "https://mealie.dowhaus.com"},
+		}},
+	}
+	fcRecSame := &fakeClient{
+		configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}},
+		configFlow:    &ha.FlowResponse{FlowID: "rf1", DataSchema: []ha.FlowField{{Name: "url", Default: "https://mealie.dowhaus.com"}}},
+	}
+	sRecSame, _ := syncer.New(fcRecSame, cfgRecSame, syncer.WithUpdate(true))
+	if err := sRecSame.Run(ctx); err != nil || len(fcRecSame.abortedFlows) != 1 || len(fcRecSame.submittedConfig) != 0 {
+		t.Fatalf("reconfigure up-to-date failed: aborted=%v submitted=%v err=%v", fcRecSame.abortedFlows, fcRecSame.submittedConfig, err)
+	}
+
+	// Integration reconfigure: drifted dry-run then update
+	cfgRecDiff := &config.Config{
+		Integrations: []config.IntegrationConfig{{
+			Domain: "mealie", Title: "Mealie", Reconfigure: true,
+			Data: map[string]any{"url": "https://mealie.dowhaus.com", "api_token": "tok"},
+		}},
+	}
+	fcRecDiff := &fakeClient{
+		configEntries:    []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}},
+		configFlow:       &ha.FlowResponse{FlowID: "rf2", DataSchema: []ha.FlowField{{Name: "url", Default: "http://old"}}},
+		configSubmitResp: &ha.FlowResponse{FlowID: "rf2", Type: "abort"},
+	}
+	out.Reset()
+	sRecDry, _ := syncer.New(fcRecDiff, cfgRecDiff, syncer.WithOutput(&out))
+	if err := sRecDry.Run(ctx); err != nil || !strings.Contains(out.String(), "~ integration mealie (Mealie):") {
+		t.Fatalf("reconfigure dry-run failed: out=%q err=%v", out.String(), err)
+	}
+	sRecUpd, _ := syncer.New(fcRecDiff, cfgRecDiff, syncer.WithUpdate(true))
+	if err := sRecUpd.Run(ctx); err != nil || len(fcRecDiff.submittedConfig) != 1 || fcRecDiff.submittedConfig[0]["api_token"] != "tok" {
+		t.Fatalf("reconfigure update failed: submitted=%v err=%v", fcRecDiff.submittedConfig, err)
+	}
+
+	// Integration reconfigure error paths
+	boomRec := errors.New("boom")
+	recErrCases := []struct {
+		name string
+		fc   *fakeClient
+	}{
+		{
+			name: "start reconfigure flow",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, startConfigFlowErr: boomRec},
+		},
+		{
+			name: "submit reconfigure flow",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, configFlow: &ha.FlowResponse{FlowID: "rf3"}, submitConfigFlowErr: boomRec},
+		},
+		{
+			name: "reconfigure flow errors",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, configFlow: &ha.FlowResponse{FlowID: "rf4"}, configSubmitResp: &ha.FlowResponse{FlowID: "rf4", Errors: map[string]string{"url": "invalid"}}},
+		},
+	}
+	for _, tc := range recErrCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sErr, _ := syncer.New(tc.fc, cfgRecDiff, syncer.WithUpdate(true))
+			if err := sErr.Run(ctx); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
 	}
 
 	// Subentry up to date -> aborts flow

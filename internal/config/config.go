@@ -31,9 +31,10 @@ type Config struct {
 
 // IntegrationConfig ensures a Home Assistant config entry exists via Config Flow.
 type IntegrationConfig struct {
-	Domain string         `json:"domain" yaml:"domain"`
-	Title  string         `json:"title,omitempty" yaml:"title,omitempty"`
-	Data   map[string]any `json:"data,omitempty" yaml:"data,omitempty"`
+	Domain      string         `json:"domain" yaml:"domain"`
+	Title       string         `json:"title,omitempty" yaml:"title,omitempty"`
+	Reconfigure bool           `json:"reconfigure,omitempty" yaml:"reconfigure,omitempty"`
+	Data        map[string]any `json:"data,omitempty" yaml:"data,omitempty"`
 }
 
 // SubentryConfig reconciles a Home Assistant config entry subentry via Reconfigure Flow.
@@ -289,4 +290,69 @@ func LookupEnv(key string, envMap map[string]string, getenv func(string) string)
 		}
 	}
 	return strings.TrimSpace(envMap[key])
+}
+
+// ExpandConfigEnv expands ${VAR} and $VAR references inside integration and
+// subentry data maps using getenv and envMap. Returns an error if any
+// referenced variable is unset or empty.
+func ExpandConfigEnv(cfg *Config, envMap map[string]string, getenv func(string) string) error {
+	if cfg == nil {
+		return nil
+	}
+	for i := range cfg.Integrations {
+		if err := expandMap(cfg.Integrations[i].Data, envMap, getenv, fmt.Sprintf("integrations[%d].data", i)); err != nil {
+			return err
+		}
+	}
+	for i := range cfg.Subentries {
+		if err := expandMap(cfg.Subentries[i].Data, envMap, getenv, fmt.Sprintf("subentries[%d].data", i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func expandMap(m map[string]any, envMap map[string]string, getenv func(string) string, prefix string) error {
+	for k, v := range m {
+		expanded, err := expandValue(v, envMap, getenv, prefix+"."+k)
+		if err != nil {
+			return err
+		}
+		m[k] = expanded
+	}
+	return nil
+}
+
+func expandValue(v any, envMap map[string]string, getenv func(string) string, path string) (any, error) {
+	switch t := v.(type) {
+	case string:
+		var missing string
+		out := os.Expand(t, func(name string) string {
+			val := LookupEnv(name, envMap, getenv)
+			if val == "" && missing == "" {
+				missing = name
+			}
+			return val
+		})
+		if missing != "" {
+			return nil, fmt.Errorf("%s: environment variable %q is not set", path, missing)
+		}
+		return out, nil
+	case map[string]any:
+		if err := expandMap(t, envMap, getenv, path); err != nil {
+			return nil, err
+		}
+		return t, nil
+	case []any:
+		for i, item := range t {
+			expanded, err := expandValue(item, envMap, getenv, fmt.Sprintf("%s[%d]", path, i))
+			if err != nil {
+				return nil, err
+			}
+			t[i] = expanded
+		}
+		return t, nil
+	default:
+		return v, nil
+	}
 }

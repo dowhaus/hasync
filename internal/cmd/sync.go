@@ -26,6 +26,9 @@ func syncCmd(c *apprun.Cmd) func() error {
 		if err != nil {
 			return err
 		}
+		if err := config.ExpandConfigEnv(cfg, envMap, os.Getenv); err != nil {
+			return err
+		}
 
 		hassURL := config.LookupEnv("HASS_URL", envMap, os.Getenv)
 		if hassURL == "" {
