@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/dowhaus/hasync/compare/v0.7.0...v0.7.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* expand env vars in integration, ignore, and subentry titles ([#25](https://github.com/dowhaus/hasync/issues/25)) ([7282e25](https://github.com/dowhaus/hasync/commit/7282e25b75ef469bc849a7eed2a318c765a8aa2a))
+
 ## [0.7.0](https://github.com/dowhaus/hasync/compare/v0.6.0...v0.7.0) (2026-12-27)
 
 
