@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/dowhaus/hasync/compare/v0.5.1...v0.6.0) (2026-12-27)
+
+
+### Features
+
+* support multi-step integration config flows ([#21](https://github.com/dowhaus/hasync/issues/21)) ([0d77fa6](https://github.com/dowhaus/hasync/commit/0d77fa6fd65d2a8e02640b084c217a8f6280fafb))
+
 ## [0.5.1](https://github.com/dowhaus/hasync/compare/v0.5.0...v0.5.1) (2026-12-27)
 
 
