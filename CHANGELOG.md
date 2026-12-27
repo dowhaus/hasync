@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/dowhaus/hasync/compare/v0.5.0...v0.5.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* make integration reconfigure idempotent and verify abort reason ([#19](https://github.com/dowhaus/hasync/issues/19)) ([e60452b](https://github.com/dowhaus/hasync/commit/e60452b3cdb9c725f98edece1f1523eb11d170a3))
+
 ## [0.5.0](https://github.com/dowhaus/hasync/compare/v0.4.0...v0.5.0) (2026-12-27)
 
 
