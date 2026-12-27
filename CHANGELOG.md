@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/dowhaus/hasync/compare/v0.6.0...v0.7.0) (2026-12-27)
+
+
+### Features
+
+* add discovered flow ignores and unmanaged integration reporting ([#23](https://github.com/dowhaus/hasync/issues/23)) ([2f5b7ac](https://github.com/dowhaus/hasync/commit/2f5b7ac463953bf63f346e74402eeba4d26ccb7d))
+
 ## [0.6.0](https://github.com/dowhaus/hasync/compare/v0.5.1...v0.6.0) (2026-12-27)
 
 
