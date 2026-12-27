@@ -138,6 +138,19 @@ func TestClientWebSocketAndREST(t *testing.T) {
 					"id": id, "type": "result", "success": true,
 					"result": []map[string]any{{"entry_id": "e1", "domain": "litellm", "title": "llm.dowhaus.com", "state": "loaded"}},
 				})
+			case "config_entries/flow/progress":
+				_ = wsjson.Write(ctx, conn, map[string]any{
+					"id": id, "type": "result", "success": true,
+					"result": []map[string]any{{
+						"flow_id": "f1", "handler": "enphase_envoy", "step_id": "user",
+						"context": map[string]any{
+							"source":             "zeroconf",
+							"title_placeholders": map[string]string{"name": "Envoy 123"},
+						},
+					}},
+				})
+			case "config_entries/ignore_flow":
+				_ = wsjson.Write(ctx, conn, map[string]any{"id": id, "type": "result", "success": true})
 			case "config_entries/subentries/list":
 				_ = wsjson.Write(ctx, conn, map[string]any{
 					"id": id, "type": "result", "success": true,
@@ -215,6 +228,16 @@ func TestClientWebSocketAndREST(t *testing.T) {
 	devices, err := c.ListDevices(ctx)
 	if err != nil || len(devices) != 1 || devices[0].ID != "d1" {
 		t.Fatalf("ListDevices failed: %+v err=%v", devices, err)
+	}
+	flows, err := c.ListConfigFlowProgress(ctx)
+	if err != nil || len(flows) != 1 || flows[0].Title() != "Envoy 123" {
+		t.Fatalf("ListConfigFlowProgress failed: %+v err=%v", flows, err)
+	}
+	if got := (ha.FlowProgress{}).Title(); got != "" {
+		t.Fatalf("expected empty title, got %q", got)
+	}
+	if err := c.IgnoreConfigFlow(ctx, "f1", "Envoy 123"); err != nil {
+		t.Fatalf("IgnoreConfigFlow failed: %v", err)
 	}
 	area := "outside"
 	if err := c.UpdateEntityArea(ctx, "light.kitchen", &area); err != nil {
@@ -514,6 +537,9 @@ func TestClientErrorPaths(t *testing.T) {
 		}
 		if _, err := cLoop.ListDevices(cancelCtx); err == nil {
 			t.Fatal("expected cancelled context error on ListDevices")
+		}
+		if _, err := cLoop.ListConfigFlowProgress(cancelCtx); err == nil {
+			t.Fatal("expected cancelled context error on ListConfigFlowProgress")
 		}
 		_ = cLoop.Close()
 	}

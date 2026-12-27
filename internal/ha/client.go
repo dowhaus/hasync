@@ -40,6 +40,8 @@ type Client interface {
 	RemoveEntity(ctx context.Context, entityID string) error
 	ListStates(ctx context.Context) ([]EntityState, error)
 	ListConfigEntries(ctx context.Context, domain string) ([]ConfigEntry, error)
+	ListConfigFlowProgress(ctx context.Context) ([]FlowProgress, error)
+	IgnoreConfigFlow(ctx context.Context, flowID, title string) error
 	StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error)
 	StartReconfigureFlow(ctx context.Context, handler, entryID string) (*FlowResponse, error)
 	GetConfigFlow(ctx context.Context, flowID string) (*FlowResponse, error)
@@ -57,9 +59,34 @@ type ConfigEntry struct {
 	EntryID             string  `json:"entry_id"`
 	Domain              string  `json:"domain"`
 	Title               string  `json:"title"`
+	Source              string  `json:"source,omitempty"`
 	State               string  `json:"state"`
 	DisabledBy          *string `json:"disabled_by,omitempty"`
 	SupportsReconfigure bool    `json:"supports_reconfigure,omitempty"`
+}
+
+// FlowProgress represents an active or discovered flow from config_entries/flow/progress.
+type FlowProgress struct {
+	FlowID  string      `json:"flow_id"`
+	Handler string      `json:"handler"`
+	StepID  string      `json:"step_id"`
+	Context FlowContext `json:"context"`
+}
+
+// FlowContext holds metadata for a discovered config flow.
+type FlowContext struct {
+	Source            string            `json:"source,omitempty"`
+	TitlePlaceholders map[string]string `json:"title_placeholders,omitempty"`
+}
+
+// Title returns the flow's best human-readable title from title_placeholders.
+func (f FlowProgress) Title() string {
+	for _, k := range []string{"name", "title", "host"} {
+		if v := strings.TrimSpace(f.Context.TitlePlaceholders[k]); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // Subentry represents a config entry subentry from config_entries/subentries/list.
@@ -372,6 +399,22 @@ func (c *client) ListConfigEntries(ctx context.Context, domain string) ([]Config
 		return nil, err
 	}
 	return out, nil
+}
+
+func (c *client) ListConfigFlowProgress(ctx context.Context) ([]FlowProgress, error) {
+	var out []FlowProgress
+	if err := c.call(ctx, map[string]any{"type": "config_entries/flow/progress"}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *client) IgnoreConfigFlow(ctx context.Context, flowID, title string) error {
+	return c.call(ctx, map[string]any{
+		"type":    "config_entries/ignore_flow",
+		"flow_id": flowID,
+		"title":   title,
+	}, nil)
 }
 
 func (c *client) StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error) {
