@@ -619,6 +619,8 @@ func normalizeAliases(in []string) []string {
 	return out
 }
 
+const maxConfigFlowSteps = 10
+
 func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 	for _, ic := range s.cfg.Integrations {
 		entries, err := s.client.ListConfigEntries(ctx, ic.Domain)
@@ -648,26 +650,83 @@ func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 			continue
 		}
 
-		flow, err := s.client.StartConfigFlow(ctx, ic.Domain)
-		if err != nil {
-			return fmt.Errorf("starting config flow for %s: %w", ic.Domain, err)
-		}
-		res, err := s.client.SubmitConfigFlow(ctx, flow.FlowID, ic.Data)
-		if err != nil {
-			s.abortConfigFlowBestEffort(ctx, flow.FlowID)
-			return fmt.Errorf("submitting config flow for %s: %w", ic.Domain, err)
-		}
-		if len(res.Errors) > 0 || res.Type != "create_entry" {
-			if res.FlowID != "" && res.Type != "create_entry" {
-				s.abortConfigFlowBestEffort(ctx, res.FlowID)
-			}
-			return fmt.Errorf("config flow for %s did not create entry (type=%q, errors=%v)", ic.Domain, res.Type, res.Errors)
+		if err := s.runCreateFlow(ctx, ic); err != nil {
+			return err
 		}
 		s.incCounter("created", 1)
 		s.addSummaryLine("created integration %s", label)
 		slog.Info("added integration", "domain", ic.Domain, "title", ic.Title)
 	}
 	return nil
+}
+
+func (s *Syncer) runCreateFlow(ctx context.Context, ic config.IntegrationConfig) error {
+	flow, err := s.client.StartConfigFlow(ctx, ic.Domain)
+	if err != nil {
+		return fmt.Errorf("starting config flow for %s: %w", ic.Domain, err)
+	}
+	if len(ic.Steps) == 0 {
+		return s.submitSingleConfigFlow(ctx, ic.Domain, flow.FlowID, ic.Data)
+	}
+	return s.runMultiStepConfigFlow(ctx, ic, flow)
+}
+
+func (s *Syncer) submitSingleConfigFlow(ctx context.Context, domain, flowID string, data map[string]any) error {
+	res, err := s.client.SubmitConfigFlow(ctx, flowID, data)
+	if err != nil {
+		s.abortConfigFlowBestEffort(ctx, flowID)
+		return fmt.Errorf("submitting config flow for %s: %w", domain, err)
+	}
+	if len(res.Errors) > 0 || res.Type != "create_entry" {
+		if res.FlowID != "" && res.Type != "create_entry" {
+			s.abortConfigFlowBestEffort(ctx, res.FlowID)
+		}
+		return fmt.Errorf("config flow for %s did not create entry (type=%q, errors=%v)", domain, res.Type, res.Errors)
+	}
+	return nil
+}
+
+func (s *Syncer) runMultiStepConfigFlow(ctx context.Context, ic config.IntegrationConfig, res *ha.FlowResponse) error {
+	flowID := res.FlowID
+	for range maxConfigFlowSteps {
+		if len(res.Errors) > 0 {
+			s.abortConfigFlowBestEffort(ctx, flowID)
+			return fmt.Errorf("config flow for %s step %q returned errors: %v", ic.Domain, res.StepID, res.Errors)
+		}
+		switch res.Type {
+		case "create_entry":
+			return nil
+		case "external_done":
+			next, err := s.client.GetConfigFlow(ctx, flowID)
+			if err != nil {
+				s.abortConfigFlowBestEffort(ctx, flowID)
+				return fmt.Errorf("continuing config flow for %s at step %q: %w", ic.Domain, res.StepID, err)
+			}
+			res = next
+		case "form", "menu", "external":
+			data, ok := ic.Steps[res.StepID]
+			if !ok {
+				s.abortConfigFlowBestEffort(ctx, flowID)
+				return fmt.Errorf("config flow for %s reached unconfigured step %q (type=%q)", ic.Domain, res.StepID, res.Type)
+			}
+			if data == nil {
+				data = map[string]any{}
+			}
+			next, err := s.client.SubmitConfigFlow(ctx, flowID, data)
+			if err != nil {
+				s.abortConfigFlowBestEffort(ctx, flowID)
+				return fmt.Errorf("submitting config flow for %s step %q: %w", ic.Domain, res.StepID, err)
+			}
+			res = next
+		default:
+			if res.Type != "abort" {
+				s.abortConfigFlowBestEffort(ctx, flowID)
+			}
+			return fmt.Errorf("config flow for %s did not create entry (step=%q, type=%q, reason=%q)", ic.Domain, res.StepID, res.Type, res.Reason)
+		}
+	}
+	s.abortConfigFlowBestEffort(ctx, flowID)
+	return fmt.Errorf("config flow for %s exceeded %d steps (last step=%q, type=%q)", ic.Domain, maxConfigFlowSteps, res.StepID, res.Type)
 }
 
 func (s *Syncer) reconfigureIntegration(ctx context.Context, ic config.IntegrationConfig, entry ha.ConfigEntry, label string) error {

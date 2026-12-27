@@ -285,6 +285,12 @@ func TestIntegrationsAndSubentriesConfigValidation(t *testing.T) {
 			setup: func(c *appconf.Config) { c.Set("integrations", []map[string]any{{"title": "x"}}, appconf.SourceFile) },
 		},
 		{
+			name: "integration empty step_id",
+			setup: func(c *appconf.Config) {
+				c.Set("integrations", []map[string]any{{"domain": "music_assistant", "steps": map[string]any{" ": map[string]any{"url": "x"}}}}, appconf.SourceFile)
+			},
+		},
+		{
 			name: "subentry missing domain",
 			setup: func(c *appconf.Config) {
 				c.Set("subentries", []map[string]any{{"type": "c", "title": "t", "data": map[string]any{"a": 1}}}, appconf.SourceFile)
@@ -350,6 +356,9 @@ func TestExpandConfigEnv(t *testing.T) {
 				"list":      []any{"${MEALIE_URL}", 42},
 				"count":     5,
 			},
+			Steps: map[string]map[string]any{
+				"auth": {"code": "${MEALIE_TOKEN}"},
+			},
 		}},
 		Subentries: []config.SubentryConfig{{
 			Domain: "litellm",
@@ -367,6 +376,7 @@ func TestExpandConfigEnv(t *testing.T) {
 		cfg.Integrations[0].Data["list"].([]any)[0] != "https://mealie.dowhaus.com" ||
 		cfg.Integrations[0].Data["list"].([]any)[1] != 42 ||
 		cfg.Integrations[0].Data["count"] != 5 ||
+		cfg.Integrations[0].Steps["auth"]["code"] != "tok-123" ||
 		cfg.Subentries[0].Data["api_key"] != "tok-123" {
 		t.Fatalf("unexpected expanded config: %+v", cfg)
 	}
@@ -378,6 +388,10 @@ func TestExpandConfigEnv(t *testing.T) {
 		{
 			name: "missing integration var",
 			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Data: map[string]any{"k": "${MISSING}"}}}},
+		},
+		{
+			name: "missing integration step var",
+			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Steps: map[string]map[string]any{"auth": {"code": "${MISSING}"}}}}},
 		},
 		{
 			name: "missing subentry var",
