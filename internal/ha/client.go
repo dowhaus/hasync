@@ -41,6 +41,7 @@ type Client interface {
 	ListStates(ctx context.Context) ([]EntityState, error)
 	ListConfigEntries(ctx context.Context, domain string) ([]ConfigEntry, error)
 	StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error)
+	StartReconfigureFlow(ctx context.Context, handler, entryID string) (*FlowResponse, error)
 	SubmitConfigFlow(ctx context.Context, flowID string, data map[string]any) (*FlowResponse, error)
 	AbortConfigFlow(ctx context.Context, flowID string) error
 	ListSubentries(ctx context.Context, entryID string) ([]Subentry, error)
@@ -372,6 +373,18 @@ func (c *client) ListConfigEntries(ctx context.Context, domain string) ([]Config
 func (c *client) StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error) {
 	var out FlowResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/api/config/config_entries/flow", map[string]any{"handler": handler}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *client) StartReconfigureFlow(ctx context.Context, handler, entryID string) (*FlowResponse, error) {
+	var out FlowResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/config/config_entries/flow", map[string]any{
+		"handler":  handler,
+		"entry_id": entryID,
+		"source":   "reconfigure",
+	}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

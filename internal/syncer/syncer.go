@@ -625,15 +625,21 @@ func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("listing config entries for %s: %w", ic.Domain, err)
 		}
-		if hasMatchingEntry(entries, ic.Title) {
-			slog.Debug("integration already configured", "domain", ic.Domain, "title", ic.Title)
-			continue
-		}
-
 		label := ic.Domain
 		if ic.Title != "" {
 			label = fmt.Sprintf("%s (%s)", ic.Domain, ic.Title)
 		}
+		if entry, exists := findConfigEntry(entries, ic.Title); exists {
+			if !ic.Reconfigure {
+				slog.Debug("integration already configured", "domain", ic.Domain, "title", ic.Title)
+				continue
+			}
+			if err := s.reconfigureIntegration(ctx, ic, entry, label); err != nil {
+				return err
+			}
+			continue
+		}
+
 		s.incCounter("drift", 1)
 		s.printf("+ integration %s\n", label)
 		if !s.update {
@@ -664,16 +670,42 @@ func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 	return nil
 }
 
-func hasMatchingEntry(entries []ha.ConfigEntry, title string) bool {
-	if title == "" {
-		return len(entries) > 0
+func (s *Syncer) reconfigureIntegration(ctx context.Context, ic config.IntegrationConfig, entry ha.ConfigEntry, label string) error {
+	flow, err := s.client.StartReconfigureFlow(ctx, ic.Domain, entry.EntryID)
+	if err != nil {
+		return fmt.Errorf("starting reconfigure flow for %s (%s): %w", ic.Domain, entry.EntryID, err)
 	}
-	for _, e := range entries {
-		if e.Title == title {
-			return true
+	changedKeys, submitData := diffSubentrySchema(flow.DataSchema, ic.Data)
+	if len(changedKeys) == 0 {
+		s.abortConfigFlowBestEffort(ctx, flow.FlowID)
+		slog.Debug("integration up to date", "domain", ic.Domain, "title", ic.Title)
+		return nil
+	}
+
+	s.incCounter("drift", 1)
+	s.printf("~ integration %s: %s\n", label, strings.Join(changedKeys, ", "))
+	if !s.update {
+		s.abortConfigFlowBestEffort(ctx, flow.FlowID)
+		s.addSummaryLine("drift integration %s (%s)", label, strings.Join(changedKeys, ", "))
+		slog.Info("would reconfigure integration", "domain", ic.Domain, "title", ic.Title, "keys", changedKeys)
+		return nil
+	}
+
+	res, err := s.client.SubmitConfigFlow(ctx, flow.FlowID, submitData)
+	if err != nil {
+		s.abortConfigFlowBestEffort(ctx, flow.FlowID)
+		return fmt.Errorf("submitting reconfigure flow for %s: %w", ic.Domain, err)
+	}
+	if len(res.Errors) > 0 {
+		if res.FlowID != "" {
+			s.abortConfigFlowBestEffort(ctx, res.FlowID)
 		}
+		return fmt.Errorf("reconfigure flow for %s returned errors: %v", ic.Domain, res.Errors)
 	}
-	return false
+	s.incCounter("updated", 1)
+	s.addSummaryLine("updated integration %s (%s)", label, strings.Join(changedKeys, ", "))
+	slog.Info("reconfigured integration", "domain", ic.Domain, "title", ic.Title, "keys", changedKeys)
+	return nil
 }
 
 func (s *Syncer) abortConfigFlowBestEffort(ctx context.Context, flowID string) {

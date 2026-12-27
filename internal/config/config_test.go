@@ -320,3 +320,84 @@ func TestIntegrationsAndSubentriesConfigValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestExpandConfigEnv(t *testing.T) {
+	t.Parallel()
+
+	if err := config.ExpandConfigEnv(nil, nil, nil); err != nil {
+		t.Fatalf("nil cfg should succeed: %v", err)
+	}
+
+	env := map[string]string{
+		"MEALIE_URL":   "https://mealie.dowhaus.com",
+		"MEALIE_TOKEN": "tok-123",
+	}
+	getenv := func(k string) string {
+		if k == "OVERRIDE" {
+			return "from-proc"
+		}
+		return ""
+	}
+	cfg := &config.Config{
+		Integrations: []config.IntegrationConfig{{
+			Domain:      "mealie",
+			Title:       "Mealie",
+			Reconfigure: true,
+			Data: map[string]any{
+				"url":       "${MEALIE_URL}",
+				"api_token": "$MEALIE_TOKEN",
+				"nested":    map[string]any{"k": "${OVERRIDE}"},
+				"list":      []any{"${MEALIE_URL}", 42},
+				"count":     5,
+			},
+		}},
+		Subentries: []config.SubentryConfig{{
+			Domain: "litellm",
+			Type:   "conversation",
+			Title:  "jarvis",
+			Data:   map[string]any{"api_key": "${MEALIE_TOKEN}"},
+		}},
+	}
+	if err := config.ExpandConfigEnv(cfg, env, getenv); err != nil {
+		t.Fatalf("ExpandConfigEnv failed: %v", err)
+	}
+	if cfg.Integrations[0].Data["url"] != "https://mealie.dowhaus.com" ||
+		cfg.Integrations[0].Data["api_token"] != "tok-123" ||
+		cfg.Integrations[0].Data["nested"].(map[string]any)["k"] != "from-proc" ||
+		cfg.Integrations[0].Data["list"].([]any)[0] != "https://mealie.dowhaus.com" ||
+		cfg.Integrations[0].Data["list"].([]any)[1] != 42 ||
+		cfg.Integrations[0].Data["count"] != 5 ||
+		cfg.Subentries[0].Data["api_key"] != "tok-123" {
+		t.Fatalf("unexpected expanded config: %+v", cfg)
+	}
+
+	errCases := []struct {
+		name string
+		cfg  *config.Config
+	}{
+		{
+			name: "missing integration var",
+			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Data: map[string]any{"k": "${MISSING}"}}}},
+		},
+		{
+			name: "missing subentry var",
+			cfg:  &config.Config{Subentries: []config.SubentryConfig{{Domain: "d", Type: "t", Title: "x", Data: map[string]any{"k": "${MISSING}"}}}},
+		},
+		{
+			name: "missing nested map var",
+			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Data: map[string]any{"m": map[string]any{"k": "${MISSING}"}}}}},
+		},
+		{
+			name: "missing slice var",
+			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Data: map[string]any{"l": []any{"${MISSING}"}}}}},
+		},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := config.ExpandConfigEnv(tc.cfg, env, getenv); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
