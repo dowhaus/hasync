@@ -315,14 +315,19 @@ func LookupEnv(key string, envMap map[string]string, getenv func(string) string)
 	return strings.TrimSpace(envMap[key])
 }
 
-// ExpandConfigEnv expands ${VAR} and $VAR references inside integration and
-// subentry data maps using getenv and envMap. Returns an error if any
-// referenced variable is unset or empty.
+// ExpandConfigEnv expands ${VAR} and $VAR references inside integration titles,
+// data maps, step maps, ignore titles, and subentry titles/data using getenv
+// and envMap. Returns an error if any referenced variable is unset or empty.
 func ExpandConfigEnv(cfg *Config, envMap map[string]string, getenv func(string) string) error {
 	if cfg == nil {
 		return nil
 	}
 	for i := range cfg.Integrations {
+		title, err := expandString(cfg.Integrations[i].Title, envMap, getenv, fmt.Sprintf("integrations[%d].title", i))
+		if err != nil {
+			return err
+		}
+		cfg.Integrations[i].Title = title
 		if err := expandMap(cfg.Integrations[i].Data, envMap, getenv, fmt.Sprintf("integrations[%d].data", i)); err != nil {
 			return err
 		}
@@ -332,12 +337,44 @@ func ExpandConfigEnv(cfg *Config, envMap map[string]string, getenv func(string) 
 			}
 		}
 	}
+	for i := range cfg.Ignore {
+		title, err := expandString(cfg.Ignore[i].Title, envMap, getenv, fmt.Sprintf("ignore[%d].title", i))
+		if err != nil {
+			return err
+		}
+		cfg.Ignore[i].Title = title
+	}
 	for i := range cfg.Subentries {
+		entryTitle, err := expandString(cfg.Subentries[i].EntryTitle, envMap, getenv, fmt.Sprintf("subentries[%d].entry_title", i))
+		if err != nil {
+			return err
+		}
+		cfg.Subentries[i].EntryTitle = entryTitle
+		title, err := expandString(cfg.Subentries[i].Title, envMap, getenv, fmt.Sprintf("subentries[%d].title", i))
+		if err != nil {
+			return err
+		}
+		cfg.Subentries[i].Title = title
 		if err := expandMap(cfg.Subentries[i].Data, envMap, getenv, fmt.Sprintf("subentries[%d].data", i)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func expandString(s string, envMap map[string]string, getenv func(string) string, path string) (string, error) {
+	var missing string
+	out := os.Expand(s, func(name string) string {
+		val := LookupEnv(name, envMap, getenv)
+		if val == "" && missing == "" {
+			missing = name
+		}
+		return val
+	})
+	if missing != "" {
+		return "", fmt.Errorf("%s: environment variable %q is not set", path, missing)
+	}
+	return out, nil
 }
 
 func expandMap(m map[string]any, envMap map[string]string, getenv func(string) string, prefix string) error {
