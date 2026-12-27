@@ -249,6 +249,10 @@ func TestClientWebSocketAndREST(t *testing.T) {
 	if err != nil || rcf.FlowID != "f1" {
 		t.Fatalf("StartReconfigureFlow failed: %+v err=%v", rcf, err)
 	}
+	cfGet, err := c.GetConfigFlow(ctx, "f1")
+	if err != nil || cfGet.Type != "create_entry" {
+		t.Fatalf("GetConfigFlow failed: %+v err=%v", cfGet, err)
+	}
 	cfSub, err := c.SubmitConfigFlow(ctx, "f1", map[string]any{"host": "192.168.70.4", "port": 10300})
 	if err != nil || cfSub.Type != "create_entry" {
 		t.Fatalf("SubmitConfigFlow failed: %+v err=%v", cfSub, err)
@@ -320,6 +324,9 @@ func TestClientErrorPaths(t *testing.T) {
 	}
 	if _, err := c.StartReconfigureFlow(ctx, "mealie", "e1"); err == nil {
 		t.Fatal("expected error from StartReconfigureFlow")
+	}
+	if _, err := c.GetConfigFlow(ctx, "f1"); err == nil {
+		t.Fatal("expected error from GetConfigFlow")
 	}
 	if _, err := c.SubmitConfigFlow(ctx, "f1", map[string]any{"x": 1}); err == nil {
 		t.Fatal("expected error from SubmitConfigFlow")

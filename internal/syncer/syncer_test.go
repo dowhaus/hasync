@@ -35,11 +35,14 @@ type fakeClient struct {
 	configEntries       []ha.ConfigEntry
 	subentries          []ha.Subentry
 	configFlow          *ha.FlowResponse
+	configGetResp       *ha.FlowResponse
 	configSubmitResp    *ha.FlowResponse
+	configSubmitQueue   []*ha.FlowResponse
 	subentryFlow        *ha.FlowResponse
 	subentrySubmitResp  *ha.FlowResponse
 	listEntriesErr      error
 	startConfigFlowErr  error
+	getConfigFlowErr    error
 	submitConfigFlowErr error
 	abortConfigFlowErr  error
 	listSubentriesErr   error
@@ -214,11 +217,23 @@ func (f *fakeClient) StartReconfigureFlow(context.Context, string, string) (*ha.
 	return f.configFlow, nil
 }
 
+func (f *fakeClient) GetConfigFlow(context.Context, string) (*ha.FlowResponse, error) {
+	if f.getConfigFlowErr != nil {
+		return nil, f.getConfigFlowErr
+	}
+	return f.configGetResp, nil
+}
+
 func (f *fakeClient) SubmitConfigFlow(_ context.Context, _ string, data map[string]any) (*ha.FlowResponse, error) {
 	if f.submitConfigFlowErr != nil {
 		return nil, f.submitConfigFlowErr
 	}
 	f.submittedConfig = append(f.submittedConfig, data)
+	if len(f.configSubmitQueue) > 0 {
+		next := f.configSubmitQueue[0]
+		f.configSubmitQueue = f.configSubmitQueue[1:]
+		return next, nil
+	}
 	return f.configSubmitResp, nil
 }
 
@@ -632,6 +647,99 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 	sUpd, _ := syncer.New(fc2, cfgInt, syncer.WithUpdate(true))
 	if err := sUpd.Run(ctx); err != nil || len(fc2.submittedConfig) != 1 {
 		t.Fatalf("update integration failed: submitted=%v err=%v", fc2.submittedConfig, err)
+	}
+
+	// Multi-step integration (e.g. music_assistant: on_supervisor -> confirm(nil) -> manual -> auth(external) -> finish_auth(external_done) -> create_entry)
+	cfgMulti := &config.Config{
+		Integrations: []config.IntegrationConfig{{
+			Domain: "music_assistant",
+			Title:  "Music Assistant",
+			Steps: map[string]map[string]any{
+				"on_supervisor": {"use_app": false},
+				"confirm":       nil,
+				"manual":        {"url": "https://music.dowhaus.com"},
+				"auth":          {"code": "ma-tok"},
+			},
+		}},
+	}
+	fcMulti := &fakeClient{
+		configFlow: &ha.FlowResponse{FlowID: "ma1", Type: "form", StepID: "on_supervisor"},
+		configSubmitQueue: []*ha.FlowResponse{
+			{FlowID: "ma1", Type: "form", StepID: "confirm"},
+			{FlowID: "ma1", Type: "form", StepID: "manual"},
+			{FlowID: "ma1", Type: "external", StepID: "auth"},
+			{FlowID: "ma1", Type: "external_done", StepID: "finish_auth"},
+		},
+		configGetResp: &ha.FlowResponse{FlowID: "ma1", Type: "create_entry"},
+	}
+	sMulti, _ := syncer.New(fcMulti, cfgMulti, syncer.WithUpdate(true))
+	if err := sMulti.Run(ctx); err != nil || len(fcMulti.submittedConfig) != 4 ||
+		fcMulti.submittedConfig[0]["use_app"] != false ||
+		fcMulti.submittedConfig[1] == nil ||
+		fcMulti.submittedConfig[2]["url"] != "https://music.dowhaus.com" ||
+		fcMulti.submittedConfig[3]["code"] != "ma-tok" {
+		t.Fatalf("multi-step integration failed: submitted=%v err=%v", fcMulti.submittedConfig, err)
+	}
+
+	// Multi-step error paths
+	boomMulti := errors.New("multi boom")
+	multiErrCases := []struct {
+		name string
+		fc   *fakeClient
+	}{
+		{
+			name: "step errors",
+			fc: &fakeClient{
+				configFlow: &ha.FlowResponse{FlowID: "m1", Type: "form", StepID: "manual", Errors: map[string]string{"base": "cannot_connect"}},
+			},
+		},
+		{
+			name: "external_done get error",
+			fc: &fakeClient{
+				configFlow:       &ha.FlowResponse{FlowID: "m2", Type: "external_done", StepID: "finish_auth"},
+				getConfigFlowErr: boomMulti,
+			},
+		},
+		{
+			name: "unconfigured step",
+			fc: &fakeClient{
+				configFlow: &ha.FlowResponse{FlowID: "m3", Type: "form", StepID: "unknown_step"},
+			},
+		},
+		{
+			name: "submit step error",
+			fc: &fakeClient{
+				configFlow:          &ha.FlowResponse{FlowID: "m4", Type: "form", StepID: "manual"},
+				submitConfigFlowErr: boomMulti,
+			},
+		},
+		{
+			name: "aborted by HA",
+			fc: &fakeClient{
+				configFlow: &ha.FlowResponse{FlowID: "m5", Type: "abort", StepID: "finish_auth", Reason: "auth_failed"},
+			},
+		},
+		{
+			name: "unexpected step type",
+			fc: &fakeClient{
+				configFlow: &ha.FlowResponse{FlowID: "m6", Type: "progress", StepID: "install_app"},
+			},
+		},
+		{
+			name: "exceeded max steps",
+			fc: &fakeClient{
+				configFlow:       &ha.FlowResponse{FlowID: "m7", Type: "form", StepID: "manual"},
+				configSubmitResp: &ha.FlowResponse{FlowID: "m7", Type: "form", StepID: "manual"},
+			},
+		},
+	}
+	for _, tc := range multiErrCases {
+		t.Run("multi_"+tc.name, func(t *testing.T) {
+			sErr, _ := syncer.New(tc.fc, cfgMulti, syncer.WithUpdate(true))
+			if err := sErr.Run(ctx); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
 	}
 
 	// Integration reconfigure: up to date -> aborts flow

@@ -31,10 +31,11 @@ type Config struct {
 
 // IntegrationConfig ensures a Home Assistant config entry exists via Config Flow.
 type IntegrationConfig struct {
-	Domain      string         `json:"domain" yaml:"domain"`
-	Title       string         `json:"title,omitempty" yaml:"title,omitempty"`
-	Reconfigure bool           `json:"reconfigure,omitempty" yaml:"reconfigure,omitempty"`
-	Data        map[string]any `json:"data,omitempty" yaml:"data,omitempty"`
+	Domain      string                    `json:"domain" yaml:"domain"`
+	Title       string                    `json:"title,omitempty" yaml:"title,omitempty"`
+	Reconfigure bool                      `json:"reconfigure,omitempty" yaml:"reconfigure,omitempty"`
+	Data        map[string]any            `json:"data,omitempty" yaml:"data,omitempty"`
+	Steps       map[string]map[string]any `json:"steps,omitempty" yaml:"steps,omitempty"`
 }
 
 // SubentryConfig reconciles a Home Assistant config entry subentry via Reconfigure Flow.
@@ -191,6 +192,11 @@ func (c *Config) validate() error {
 		if strings.TrimSpace(ic.Domain) == "" {
 			return fmt.Errorf("integrations[%d]: domain is required", i)
 		}
+		for stepID := range ic.Steps {
+			if strings.TrimSpace(stepID) == "" {
+				return fmt.Errorf("integrations[%d].steps: empty step_id is not allowed", i)
+			}
+		}
 	}
 	for i, sc := range c.Subentries {
 		if strings.TrimSpace(sc.Domain) == "" {
@@ -302,6 +308,11 @@ func ExpandConfigEnv(cfg *Config, envMap map[string]string, getenv func(string) 
 	for i := range cfg.Integrations {
 		if err := expandMap(cfg.Integrations[i].Data, envMap, getenv, fmt.Sprintf("integrations[%d].data", i)); err != nil {
 			return err
+		}
+		for stepID, stepData := range cfg.Integrations[i].Steps {
+			if err := expandMap(stepData, envMap, getenv, fmt.Sprintf("integrations[%d].steps.%s", i, stepID)); err != nil {
+				return err
+			}
 		}
 	}
 	for i := range cfg.Subentries {

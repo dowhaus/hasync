@@ -42,6 +42,7 @@ type Client interface {
 	ListConfigEntries(ctx context.Context, domain string) ([]ConfigEntry, error)
 	StartConfigFlow(ctx context.Context, handler string) (*FlowResponse, error)
 	StartReconfigureFlow(ctx context.Context, handler, entryID string) (*FlowResponse, error)
+	GetConfigFlow(ctx context.Context, flowID string) (*FlowResponse, error)
 	SubmitConfigFlow(ctx context.Context, flowID string, data map[string]any) (*FlowResponse, error)
 	AbortConfigFlow(ctx context.Context, flowID string) error
 	ListSubentries(ctx context.Context, entryID string) ([]Subentry, error)
@@ -388,6 +389,14 @@ func (c *client) StartReconfigureFlow(ctx context.Context, handler, entryID stri
 		"entry_id": entryID,
 		"source":   "reconfigure",
 	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *client) GetConfigFlow(ctx context.Context, flowID string) (*FlowResponse, error) {
+	var out FlowResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/config/config_entries/flow/"+url.PathEscape(flowID), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
