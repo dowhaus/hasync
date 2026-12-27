@@ -687,7 +687,7 @@ func (s *Syncer) submitSingleConfigFlow(ctx context.Context, domain, flowID stri
 		if res.FlowID != "" && res.Type != "create_entry" {
 			s.abortConfigFlowBestEffort(ctx, res.FlowID)
 		}
-		return fmt.Errorf("config flow for %s did not create entry (type=%q, errors=%v)", domain, res.Type, res.Errors)
+		return fmt.Errorf("config flow for %s did not create entry (type=%q, reason=%q, errors=%v)", domain, res.Type, res.Reason, res.Errors)
 	}
 	return nil
 }

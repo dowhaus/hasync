@@ -347,7 +347,7 @@ func TestExpandConfigEnv(t *testing.T) {
 	cfg := &config.Config{
 		Integrations: []config.IntegrationConfig{{
 			Domain:      "mealie",
-			Title:       "Mealie",
+			Title:       "${MEALIE_URL}",
 			Reconfigure: true,
 			Data: map[string]any{
 				"url":       "${MEALIE_URL}",
@@ -360,23 +360,32 @@ func TestExpandConfigEnv(t *testing.T) {
 				"auth": {"code": "${MEALIE_TOKEN}"},
 			},
 		}},
+		Ignore: []config.IgnoreFlowConfig{{
+			Domain: "enphase_envoy",
+			Title:  "${OVERRIDE}",
+		}},
 		Subentries: []config.SubentryConfig{{
-			Domain: "litellm",
-			Type:   "conversation",
-			Title:  "jarvis",
-			Data:   map[string]any{"api_key": "${MEALIE_TOKEN}"},
+			Domain:     "litellm",
+			EntryTitle: "${OVERRIDE}",
+			Type:       "conversation",
+			Title:      "${MEALIE_URL}",
+			Data:       map[string]any{"api_key": "${MEALIE_TOKEN}"},
 		}},
 	}
 	if err := config.ExpandConfigEnv(cfg, env, getenv); err != nil {
 		t.Fatalf("ExpandConfigEnv failed: %v", err)
 	}
-	if cfg.Integrations[0].Data["url"] != "https://mealie.dowhaus.com" ||
+	if cfg.Integrations[0].Title != "https://mealie.dowhaus.com" ||
+		cfg.Integrations[0].Data["url"] != "https://mealie.dowhaus.com" ||
 		cfg.Integrations[0].Data["api_token"] != "tok-123" ||
 		cfg.Integrations[0].Data["nested"].(map[string]any)["k"] != "from-proc" ||
 		cfg.Integrations[0].Data["list"].([]any)[0] != "https://mealie.dowhaus.com" ||
 		cfg.Integrations[0].Data["list"].([]any)[1] != 42 ||
 		cfg.Integrations[0].Data["count"] != 5 ||
 		cfg.Integrations[0].Steps["auth"]["code"] != "tok-123" ||
+		cfg.Ignore[0].Title != "from-proc" ||
+		cfg.Subentries[0].EntryTitle != "from-proc" ||
+		cfg.Subentries[0].Title != "https://mealie.dowhaus.com" ||
 		cfg.Subentries[0].Data["api_key"] != "tok-123" {
 		t.Fatalf("unexpected expanded config: %+v", cfg)
 	}
@@ -385,6 +394,22 @@ func TestExpandConfigEnv(t *testing.T) {
 		name string
 		cfg  *config.Config
 	}{
+		{
+			name: "missing integration title var",
+			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Title: "${MISSING}"}}},
+		},
+		{
+			name: "missing ignore title var",
+			cfg:  &config.Config{Ignore: []config.IgnoreFlowConfig{{Domain: "d", Title: "${MISSING}"}}},
+		},
+		{
+			name: "missing subentry entry_title var",
+			cfg:  &config.Config{Subentries: []config.SubentryConfig{{Domain: "d", EntryTitle: "${MISSING}", Type: "t", Title: "x", Data: map[string]any{"k": "v"}}}},
+		},
+		{
+			name: "missing subentry title var",
+			cfg:  &config.Config{Subentries: []config.SubentryConfig{{Domain: "d", Type: "t", Title: "${MISSING}", Data: map[string]any{"k": "v"}}}},
+		},
 		{
 			name: "missing integration var",
 			cfg:  &config.Config{Integrations: []config.IntegrationConfig{{Domain: "d", Data: map[string]any{"k": "${MISSING}"}}}},
