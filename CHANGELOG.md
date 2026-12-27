@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/dowhaus/hasync/compare/v0.4.0...v0.5.0) (2026-12-27)
+
+
+### Features
+
+* expand env vars in integration data and support reconfigure flow ([#17](https://github.com/dowhaus/hasync/issues/17)) ([b3a0cb2](https://github.com/dowhaus/hasync/commit/b3a0cb2d2173fd47563ec93aba1cdb60cfb74b1e))
+
 ## [0.4.0](https://github.com/dowhaus/hasync/compare/v0.3.3...v0.4.0) (2026-12-26)
 
 
