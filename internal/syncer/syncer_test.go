@@ -642,12 +642,59 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 		}},
 	}
 	fcRecSame := &fakeClient{
-		configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}},
+		configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie", State: "loaded"}},
 		configFlow:    &ha.FlowResponse{FlowID: "rf1", DataSchema: []ha.FlowField{{Name: "url", Default: "https://mealie.dowhaus.com"}}},
 	}
 	sRecSame, _ := syncer.New(fcRecSame, cfgRecSame, syncer.WithUpdate(true))
 	if err := sRecSame.Run(ctx); err != nil || len(fcRecSame.abortedFlows) != 1 || len(fcRecSame.submittedConfig) != 0 {
 		t.Fatalf("reconfigure up-to-date failed: aborted=%v submitted=%v err=%v", fcRecSame.abortedFlows, fcRecSame.submittedConfig, err)
+	}
+
+	// Integration reconfigure: loaded entry ignores fields without default/suggested_value
+	cfgRecSecret := &config.Config{
+		Integrations: []config.IntegrationConfig{{
+			Domain: "mealie", Title: "Mealie", Reconfigure: true,
+			Data: map[string]any{"host": "https://mealie.dowhaus.com", "api_token": "tok"},
+		}},
+	}
+	fcRecSecret := &fakeClient{
+		configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie", State: "loaded"}},
+		configFlow: &ha.FlowResponse{
+			FlowID: "rf-sec",
+			DataSchema: []ha.FlowField{
+				{Name: "host"},
+				{Name: "api_token"},
+				{Name: "verify_ssl", Default: true},
+			},
+		},
+	}
+	sRecSecret, _ := syncer.New(fcRecSecret, cfgRecSecret, syncer.WithUpdate(true))
+	if err := sRecSecret.Run(ctx); err != nil || len(fcRecSecret.abortedFlows) != 1 || len(fcRecSecret.submittedConfig) != 0 {
+		t.Fatalf("reconfigure loaded secret-only failed: aborted=%v submitted=%v err=%v", fcRecSecret.abortedFlows, fcRecSecret.submittedConfig, err)
+	}
+
+	// Integration reconfigure: loaded entry still drifts on field with known live value
+	cfgRecKnownDrift := &config.Config{
+		Integrations: []config.IntegrationConfig{{
+			Domain: "mealie", Title: "Mealie", Reconfigure: true,
+			Data: map[string]any{"host": "https://mealie.dowhaus.com", "verify_ssl": false},
+		}},
+	}
+	fcRecKnownDrift := &fakeClient{
+		configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie", State: "loaded"}},
+		configFlow: &ha.FlowResponse{
+			FlowID: "rf-known",
+			DataSchema: []ha.FlowField{
+				{Name: "host"},
+				{Name: "verify_ssl", Default: true},
+			},
+		},
+		configSubmitResp: &ha.FlowResponse{FlowID: "rf-known", Type: "abort", Reason: "reconfigure_successful"},
+	}
+	out.Reset()
+	sRecKnownDry, _ := syncer.New(fcRecKnownDrift, cfgRecKnownDrift, syncer.WithOutput(&out))
+	if err := sRecKnownDry.Run(ctx); err != nil || !strings.Contains(out.String(), "~ integration mealie (Mealie): verify_ssl") {
+		t.Fatalf("reconfigure loaded known drift failed: out=%q err=%v", out.String(), err)
 	}
 
 	// Integration reconfigure: drifted dry-run then update
@@ -658,9 +705,9 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 		}},
 	}
 	fcRecDiff := &fakeClient{
-		configEntries:    []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}},
+		configEntries:    []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie", State: "setup_error"}},
 		configFlow:       &ha.FlowResponse{FlowID: "rf2", DataSchema: []ha.FlowField{{Name: "url", Default: "http://old"}}},
-		configSubmitResp: &ha.FlowResponse{FlowID: "rf2", Type: "abort"},
+		configSubmitResp: &ha.FlowResponse{FlowID: "rf2", Type: "abort", Reason: "reconfigure_successful"},
 	}
 	out.Reset()
 	sRecDry, _ := syncer.New(fcRecDiff, cfgRecDiff, syncer.WithOutput(&out))
@@ -674,10 +721,15 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 
 	// Integration reconfigure error paths
 	boomRec := errors.New("boom")
+	disabledByUser := "user"
 	recErrCases := []struct {
 		name string
 		fc   *fakeClient
 	}{
+		{
+			name: "disabled entry",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie", State: "not_loaded", DisabledBy: &disabledByUser}}},
+		},
 		{
 			name: "start reconfigure flow",
 			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, startConfigFlowErr: boomRec},
@@ -688,7 +740,11 @@ func TestIntegrationsAndSubentries(t *testing.T) {
 		},
 		{
 			name: "reconfigure flow errors",
-			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, configFlow: &ha.FlowResponse{FlowID: "rf4"}, configSubmitResp: &ha.FlowResponse{FlowID: "rf4", Errors: map[string]string{"url": "invalid"}}},
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, configFlow: &ha.FlowResponse{FlowID: "rf4"}, configSubmitResp: &ha.FlowResponse{FlowID: "rf4", Type: "form", Errors: map[string]string{"url": "invalid"}}},
+		},
+		{
+			name: "reconfigure flow unexpected abort reason",
+			fc:   &fakeClient{configEntries: []ha.ConfigEntry{{EntryID: "m1", Domain: "mealie", Title: "Mealie"}}, configFlow: &ha.FlowResponse{FlowID: "rf5"}, configSubmitResp: &ha.FlowResponse{FlowID: "rf5", Type: "abort", Reason: "wrong_account"}},
 		},
 	}
 	for _, tc := range recErrCases {

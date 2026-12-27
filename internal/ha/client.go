@@ -53,10 +53,12 @@ type Client interface {
 
 // ConfigEntry represents a Home Assistant config entry from config_entries/get.
 type ConfigEntry struct {
-	EntryID string `json:"entry_id"`
-	Domain  string `json:"domain"`
-	Title   string `json:"title"`
-	State   string `json:"state"`
+	EntryID             string  `json:"entry_id"`
+	Domain              string  `json:"domain"`
+	Title               string  `json:"title"`
+	State               string  `json:"state"`
+	DisabledBy          *string `json:"disabled_by,omitempty"`
+	SupportsReconfigure bool    `json:"supports_reconfigure,omitempty"`
 }
 
 // Subentry represents a config entry subentry from config_entries/subentries/list.
@@ -71,6 +73,7 @@ type FlowResponse struct {
 	FlowID     string            `json:"flow_id"`
 	Type       string            `json:"type"`
 	StepID     string            `json:"step_id"`
+	Reason     string            `json:"reason,omitempty"`
 	DataSchema []FlowField       `json:"data_schema"`
 	Errors     map[string]string `json:"errors"`
 }

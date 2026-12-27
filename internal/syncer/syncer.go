@@ -671,11 +671,21 @@ func (s *Syncer) reconcileIntegrations(ctx context.Context) error {
 }
 
 func (s *Syncer) reconfigureIntegration(ctx context.Context, ic config.IntegrationConfig, entry ha.ConfigEntry, label string) error {
+	if entry.DisabledBy != nil && *entry.DisabledBy != "" {
+		return fmt.Errorf("integration %s (%s) is disabled by %q in Home Assistant; enable or remove it before reconfiguring", label, entry.EntryID, *entry.DisabledBy)
+	}
 	flow, err := s.client.StartReconfigureFlow(ctx, ic.Domain, entry.EntryID)
 	if err != nil {
 		return fmt.Errorf("starting reconfigure flow for %s (%s): %w", ic.Domain, entry.EntryID, err)
 	}
 	changedKeys, submitData := diffSubentrySchema(flow.DataSchema, ic.Data)
+	// Fields like host/api_token often omit default/suggested_value in HA
+	// reconfigure schemas. When the entry is already loaded, only treat
+	// fields with known live values as drifted so secret/blank fields stay
+	// idempotent across runs.
+	if entry.State == "loaded" {
+		changedKeys = filterKnownDrift(flow.DataSchema, changedKeys)
+	}
 	if len(changedKeys) == 0 {
 		s.abortConfigFlowBestEffort(ctx, flow.FlowID)
 		slog.Debug("integration up to date", "domain", ic.Domain, "title", ic.Title)
@@ -696,16 +706,32 @@ func (s *Syncer) reconfigureIntegration(ctx context.Context, ic config.Integrati
 		s.abortConfigFlowBestEffort(ctx, flow.FlowID)
 		return fmt.Errorf("submitting reconfigure flow for %s: %w", ic.Domain, err)
 	}
-	if len(res.Errors) > 0 {
-		if res.FlowID != "" {
+	if len(res.Errors) > 0 || res.Type != "abort" || res.Reason != "reconfigure_successful" {
+		if res.FlowID != "" && res.Type != "abort" {
 			s.abortConfigFlowBestEffort(ctx, res.FlowID)
 		}
-		return fmt.Errorf("reconfigure flow for %s returned errors: %v", ic.Domain, res.Errors)
+		return fmt.Errorf("reconfigure flow for %s did not succeed (type=%q, reason=%q, errors=%v)", ic.Domain, res.Type, res.Reason, res.Errors)
 	}
 	s.incCounter("updated", 1)
 	s.addSummaryLine("updated integration %s (%s)", label, strings.Join(changedKeys, ", "))
 	slog.Info("reconfigured integration", "domain", ic.Domain, "title", ic.Title, "keys", changedKeys)
 	return nil
+}
+
+func filterKnownDrift(schema []ha.FlowField, changed []string) []string {
+	known := sets.New[string]()
+	for _, f := range schema {
+		if (f.Description != nil && f.Description.SuggestedValue != nil) || f.Default != nil {
+			known.Add(f.Name)
+		}
+	}
+	var out []string
+	for _, k := range changed {
+		if known.Contains(k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func (s *Syncer) abortConfigFlowBestEffort(ctx context.Context, flowID string) {
